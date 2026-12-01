@@ -126,18 +126,25 @@ its own message, with SECRET replaced by [secret]."
       (kill-buffer output)
       (kill-buffer errors))))
 
-(defun nnnostr-data-req (filter relays &optional outbox)
-  "Return the events that match FILTER on RELAYS.
-With OUTBOX, also read from the write relays of each author (NIP-65).
-FILTER is a NIP-01 filter as an alist, for example
-  ((kinds . [1]) (authors . [\"<hex public key>\"])).
-RELAYS is a list of relay URLs.  Each event is an alist.
-Signal an error when nak fails.  Reading needs no key.
+(defun nnnostr-data-req-filters (filters relays &optional outbox)
+  "Return the events that match any of FILTERS on RELAYS, in one nak run.
+nak reads one filter per line and sends each to the relays, over the
+same connections.  With OUTBOX, also read from the write relays of
+each author (NIP-65).  Each filter is a NIP-01 filter as an alist, for
+example ((kinds . [1]) (authors . [\"<hex public key>\"])).  RELAYS is
+a list of relay URLs.  Each event is an alist.  Signal an error when
+nak fails.  Reading needs no key.
 See NIP-01: https://github.com/nostr-protocol/nips/blob/master/01.md"
   (with-temp-buffer
-    (insert (nnnostr-data--run-nak (json-serialize filter)
+    (insert (nnnostr-data--run-nak (mapconcat (lambda (filter) (concat (json-serialize filter) "\n"))
+                                              filters "")
                                    (append (list "req") (and outbox (list "--outbox")) relays)))
     (nnnostr-data-parse-lines)))
+
+(defun nnnostr-data-req (filter relays &optional outbox)
+  "Return the events that match FILTER on RELAYS.
+See `nnnostr-data-req-filters' for FILTER, RELAYS and OUTBOX."
+  (nnnostr-data-req-filters (list filter) relays outbox))
 
 (defun nnnostr-data-decode (code)
   "Return the value that the NIP-19 CODE holds, as nak decode prints it.
@@ -201,6 +208,19 @@ See NIP-02: https://github.com/nostr-protocol/nips/blob/master/02.md"
    (seq-filter #'nnnostr-data-hex-id-p
                (mapcar (lambda (tag) (and (equal (car tag) "p") (nth 1 tag)))
                        (alist-get 'tags event)))))
+
+(defun nnnostr-data-pubkeys (npubs)
+  "Return the public key in hex of each of NPUBS, in order.
+Use one nak call, which reads the npubs on stdin.  Signal an error if
+an npub does not hold a valid key."
+  (when npubs
+    (let ((pubkeys (split-string (nnnostr-data--run-nak (concat (string-join npubs "\n") "\n")
+                                                        (list "decode"))
+                                 "\n" t)))
+      (unless (and (= (length pubkeys) (length npubs))
+                   (seq-every-p #'nnnostr-data-hex-id-p pubkeys))
+        (error "The nak decode command did not return one key per npub"))
+      pubkeys)))
 
 (defun nnnostr-data-npubs (pubkeys)
   "Return the npub of each of PUBKEYS, in hex, in order.

@@ -60,7 +60,10 @@ local test relay.  See NIP-65:
 https://github.com/nostr-protocol/nips/blob/master/65.md")
 
 (defvoo nnnostr-fetch-limit 100
-  "Most notes to fetch for a group each time Gnus checks it.")
+  "Most notes to fetch for one group with M-g, and for a first fetch of mentions.")
+
+(defvoo nnnostr-fetch-days 14
+  "Days of notes to fetch for a new group when you update all groups with g.")
 
 (defvoo nnnostr-npub nil
   "Your npub, or nil.
@@ -202,21 +205,26 @@ Return all stored notes as a list of (NUMBER . EVENT)."
                        nnnostr-relays nnnostr-outbox)
      1 pubkey)))
 
+(defun nnnostr--mention-p (event pubkey)
+  "Return non-nil if EVENT is a note by someone else that tags PUBKEY.
+A relay may send notes that do not match the filter, so check here."
+  (and (equal (alist-get 'kind event) 1)
+       (not (equal (alist-get 'pubkey event) pubkey))
+       (member pubkey (nnnostr-data-follows event))))
+
+(defun nnnostr--mentions-filter (pubkey since)
+  "Return the filter for notes that tag PUBKEY, newer than SINCE or the last few."
+  (append (list (cons 'kinds [1]) (cons '\#p (vector pubkey)))
+          (if since (list (cons 'since since)) (list (cons 'limit nnnostr-fetch-limit)))))
+
 (defun nnnostr--mentions ()
   "Return the latest kind 1 notes from other people that tag `nnnostr-npub'.
-With `nnnostr-outbox', read them from your read relays (NIP-65).  A
-relay may send notes that do not match, so keep only those that really
-tag you."
+With `nnnostr-outbox', read them from your read relays (NIP-65)."
   (unless nnnostr-npub
     (user-error "Set nnnostr-npub in the server to read mentions"))
   (let ((pubkey (nnnostr--pubkey nnnostr-npub)))
-    (seq-filter (lambda (event)
-                  (and (equal (alist-get 'kind event) 1)
-                       (not (equal (alist-get 'pubkey event) pubkey))
-                       (member pubkey (nnnostr-data-follows event))))
-                (nnnostr-data-req (list (cons 'kinds [1])
-                                        (cons '\#p (vector pubkey))
-                                        (cons 'limit nnnostr-fetch-limit))
+    (seq-filter (lambda (event) (nnnostr--mention-p event pubkey))
+                (nnnostr-data-req (nnnostr--mentions-filter pubkey nil)
                                   nnnostr-relays nnnostr-outbox))))
 
 (defun nnnostr--fetch (group)
@@ -413,14 +421,73 @@ also answers with its whole list."
     (error (nnnostr--report (error-message-string err))))
   (nnnostr-request-list server))
 
+(defun nnnostr--newest (entries)
+  "Return the time of the newest note in ENTRIES, or nil if there is none."
+  (and entries (seq-max (mapcar (lambda (entry) (alist-get 'created_at (cdr entry))) entries))))
+
+(defun nnnostr--scan-filters (people mentions-since me)
+  "Return the filters that fetch new notes for PEOPLE and mentions, in one run.
+PEOPLE is a list of (PUBKEY . NEWEST), where NEWEST is the time of the
+newest stored note, or nil for a new group.  Each filter covers many
+people, since nak sends filter lines one after another.
+- People with notes share one filter, since the newest stored note of
+  all of them, less an hour for notes that reach relays late.
+- New people share one filter for the last `nnnostr-fetch-days' days.
+- With ME, add the mentions filter, since MENTIONS-SINCE."
+  (let ((stored (seq-filter #'cdr people))
+        (new (seq-remove #'cdr people)))
+    (append (and stored
+                 (list (list (cons 'kinds [1])
+                             (cons 'authors (vconcat (mapcar #'car stored)))
+                             (cons 'since (- (seq-max (mapcar #'cdr stored)) 3600)))))
+            (and new
+                 (list (list (cons 'kinds [1])
+                             (cons 'authors (vconcat (mapcar #'car new)))
+                             (cons 'since (- (truncate (float-time))
+                                             (* nnnostr-fetch-days 86400))))))
+            (and me (list (nnnostr--mentions-filter me mentions-since))))))
+
+(defun nnnostr--scan-all ()
+  "Fetch new notes for every group of the current server in one nak run.
+Decode all group npubs in one call, ask the relays once, and sort the
+notes into the groups.  Then fetch all new names in one call."
+  (let* ((groups (remove nnnostr-mentions-group (nnnostr--groups)))
+         (me-npub (and nnnostr-npub
+                       (file-exists-p (nnnostr--store-file nnnostr-mentions-group))
+                       nnnostr-npub))
+         (pubkeys (nnnostr-data-pubkeys (append groups (and me-npub (list me-npub)))))
+         (me (and me-npub (car (last pubkeys))))
+         (people (seq-mapn (lambda (group pubkey)
+                             (cons group (cons pubkey (nnnostr--newest (nnnostr--store-read group)))))
+                           groups pubkeys))
+         (events (nnnostr-data-req-filters
+                  (nnnostr--scan-filters
+                   (mapcar #'cdr people)
+                   (and me (nnnostr--newest (nnnostr--store-read nnnostr-mentions-group)))
+                   me)
+                  nnnostr-relays nnnostr-outbox))
+         (fetched-authors nil))
+    (dolist (person people)
+      (let ((own (nnnostr--by-author events 1 (nth 1 person))))
+        (nnnostr--store-add (car person) own)
+        (setq fetched-authors (append (mapcar (lambda (event) (alist-get 'pubkey event)) own) fetched-authors))))
+    (when me
+      (let ((mentions (seq-filter (lambda (event) (nnnostr--mention-p event me)) events)))
+        (nnnostr--store-add nnnostr-mentions-group mentions)
+        (setq fetched-authors (append (mapcar (lambda (event) (alist-get 'pubkey event)) mentions) fetched-authors))))
+    (nnnostr--fetch-names fetched-authors)))
+
 (deffoo nnnostr-request-scan (&optional group server)
   "Fetch new notes for GROUP on SERVER, or for all groups if GROUP is nil.
-Show an error for each group that fails, and go on with the others."
+All groups share one nak run, so the time does not grow with the
+number of groups.  Show an error when the fetch fails."
   (nnnostr--change-server server)
-  (dolist (name (if group (list group) (nnnostr--groups)))
-    (condition-case err
-        (nnnostr--fetch name)
-      (error (nnnostr--report (format "%s: %s" name (error-message-string err))))))
+  (condition-case err
+      (if group
+          (nnnostr--fetch group)
+        (nnnostr--scan-all))
+    (error (nnnostr--report (format "%s: %s" (or group "all groups")
+                                    (error-message-string err)))))
   t)
 
 (deffoo nnnostr-request-list (&optional server)

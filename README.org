@@ -156,7 +156,8 @@ Server variables go in the select method, so each server can have its own value:
 | =nnnostr-follows=     | nil                           | More npubs to make groups for                          |
 | =nnnostr-relays=      | =relay.damus.io=, =nos.lol=       | Relays that are always used                            |
 | =nnnostr-outbox=      | t                             | Also use people's own relays (NIP-65)                  |
-| =nnnostr-fetch-limit= | 100                           | Most notes to fetch per group on each update           |
+| =nnnostr-fetch-days=  | 14                            | Days of notes for a new group when =g= updates all       |
+| =nnnostr-fetch-limit= | 100                           | Most notes for =M-g= on one group, and first mentions    |
 | =nnnostr-directory=   | =nnnostr/= under =gnus-directory= | Where the group files live                             |
 
 User options (=M-x customize-group RET nnnostr=):
