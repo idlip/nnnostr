@@ -60,6 +60,12 @@ The default is the relays that nak itself falls back to.")
 
 (gnus-declare-backend "nnnostr" 'none 'address)
 
+(defconst nnnostr-link-regexp
+  (rx "nostr:" (or "npub" "nprofile" "note" "nevent" "naddr") "1"
+      (+ (in "02-9ac-hj-np-z")))
+  "Regexp for a `nostr:' link with a NIP-19 code, as NIP-21 defines it.
+The last part is the bech32 alphabet.  nsec never matches.")
+
 (defun nnnostr--server-directory ()
   "Return the directory of the group files of the current server.
 Each server has its own directory, because a Gnus group belongs to
@@ -224,18 +230,49 @@ ARTICLE is an article number or a Message-ID string."
                 (equal (nnnostr--message-id (alist-get 'id (cdr entry))) article))
               entries)))
 
+(defun nnnostr--links (content)
+  "Return the `nostr:' links in CONTENT, each once, in order."
+  (let ((start 0)
+        links)
+    (while (string-match nnnostr-link-regexp content start)
+      (push (match-string 0 content) links)
+      (setq start (match-end 0)))
+    (delete-dups (nreverse links))))
+
+(defun nnnostr--link-block (group event)
+  "Return the links under EVENT in GROUP, below a signature line.
+Gnus collects https links from the body, so `gnus-summary-browse-url'
+offers these too."
+  (let* ((nevent (nnnostr-data-nevent (alist-get 'id event) (alist-get 'pubkey event)
+                                      (car nnnostr-relays)))
+         (parent (car (last (nnnostr-data-thread-ids event)))))
+    (concat "\n\n-- \n"
+            (format "This note:   %s\n             nostr:%s\n"
+                    (nnnostr-data-web-url nevent 1) nevent)
+            (format "Author:      %s\n" (nnnostr-data-web-url group))
+            (when parent
+              (format "Replying to: %s\n"
+                      (nnnostr-data-web-url (nnnostr-data-nevent parent) 1)))
+            (mapconcat (lambda (link) (format "Link:        %s\n" (nnnostr-data-web-url link)))
+                       (nnnostr--links (alist-get 'content event))
+                       ""))))
+
 (defun nnnostr--insert-article (group number event)
   "Insert EVENT, article NUMBER in GROUP, as a plain text article."
-  (let ((header (nnnostr--header group number event)))
+  (let ((header (nnnostr--header group number event))
+        (hashtags (nnnostr-data-hashtags event)))
     (insert "From: " (mail-header-from header) "\n"
             "Subject: " (mail-header-subject header) "\n"
             "Date: " (mail-header-date header) "\n"
             "Message-ID: " (mail-header-id header) "\n")
     (unless (string-empty-p (mail-header-references header))
       (insert "References: " (mail-header-references header) "\n"))
+    (when hashtags
+      (insert "Keywords: " (string-join hashtags ", ") "\n"))
     ;; Same as nnrss.el: the body is already decoded text.
     (insert "Content-Type: text/plain; charset=gnus-decoded\n\n"
-            (alist-get 'content event))))
+            (alist-get 'content event)
+            (nnnostr--link-block group event))))
 
 (defun nnnostr--change-server (server)
   "Make SERVER the current nnnostr server, and open it if needed."
@@ -306,22 +343,18 @@ With DONT-CHECK, do nothing.  `nnnostr-request-scan' fetches new notes."
   "Insert ARTICLE of GROUP on SERVER in TO-BUFFER.
 ARTICLE is an article number or a Message-ID.  Return (GROUP . NUMBER)."
   (nnnostr--change-server server)
-  (if-let* ((entry (nnnostr--find-entry article (nnnostr--store-read group))))
-      (with-current-buffer (or to-buffer nntp-server-buffer)
-        (erase-buffer)
-        (nnnostr--insert-article group (car entry) (cdr entry))
-        (cons group (car entry)))
-    (nnheader-report 'nnnostr "No article %s in %s" article group)))
+  (condition-case err
+      (if-let* ((entry (nnnostr--find-entry article (nnnostr--store-read group))))
+          (with-current-buffer (or to-buffer nntp-server-buffer)
+            (erase-buffer)
+            (nnnostr--insert-article group (car entry) (cdr entry))
+            (cons group (car entry)))
+        (nnheader-report 'nnnostr "No article %s in %s" article group))
+    (error (nnheader-report 'nnnostr "%s" (error-message-string err)))))
 
 (deffoo nnnostr-close-group (_group &optional _server)
   "Close the group.  nnnostr keeps no state for an open group."
   t)
-
-(defconst nnnostr-link-regexp
-  (rx "nostr:" (or "npub" "nprofile" "note" "nevent" "naddr") "1"
-      (+ (in "02-9ac-hj-np-z")))
-  "Regexp for a `nostr:' link with a NIP-19 code, as NIP-21 defines it.
-The last part is the bech32 alphabet.  nsec never matches.")
 
 (defun nnnostr-browse-url (url &rest _arguments)
   "Open the `nostr:' URL in a web page from `nnnostr-web-urls'."

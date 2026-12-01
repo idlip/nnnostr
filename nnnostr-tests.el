@@ -270,7 +270,8 @@ variables globally, so give BODY its own copy of both."
      (should (equal (nnnostr-request-article 3 nnnostr-tests--npub)
                     (cons nnnostr-tests--npub 3)))
      (should (string-search "\nReferences: <35589e88" (nnnostr-tests--server-text)))
-     (should (string-suffix-p "\n\na reply" (nnnostr-tests--server-text)))
+     (should (string-search "\n\na reply\n\n-- \nThis note:   https://njump.me/nevent1" (nnnostr-tests--server-text)))
+     (should (string-search "\nReplying to: https://njump.me/nevent1" (nnnostr-tests--server-text)))
      (should (equal (nnnostr-request-article
                      "<f0ceb8f83765c8634d215278951ae4f9d8161a295eaae9de070d68536c15857d@nostr>"
                      nnnostr-tests--npub)
@@ -412,6 +413,46 @@ variables globally, so give BODY its own copy of both."
   (should (assoc nnnostr-link-regexp gnus-button-alist))
   (should (string-match-p nnnostr-link-regexp (concat "see nostr:" nnnostr-tests--naddr " here")))
   (should-not (string-match-p nnnostr-link-regexp "nostr:nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5")))
+
+(ert-deftest nnnostr-backend-finds-links-in-text ()
+  "Find each nostr: link once, in order, and never an nsec."
+  (should (equal (nnnostr--links (format "a nostr:%s b nostr:%s nostr:nsec1abc c nostr:%s"
+                                         nnnostr-tests--naddr nnnostr-tests--npub
+                                         nnnostr-tests--naddr))
+                 (list (concat "nostr:" nnnostr-tests--naddr)
+                       (concat "nostr:" nnnostr-tests--npub)))))
+
+(ert-deftest nnnostr-data-hashtags-from-t-tags ()
+  "Read t tags as lowercase hashtags on one line, each once."
+  (should (equal (nnnostr-data-hashtags
+                  `((tags . (("t" "Emacs") ("p" ,(make-string 64 ?f)) ("t" "emacs")
+                             ("t" "gnus,\nKeywords: x") ("t")))))
+                 '("emacs" "gnus  keywords: x"))))
+
+(ert-deftest nnnostr-backend-article-has-keywords ()
+  "Put the hashtags of a note in a Keywords header."
+  (cl-letf (((symbol-function 'nnnostr--link-block) (lambda (&rest _) "")))
+    (with-temp-buffer
+      (nnnostr--insert-article "npub1x" 1 (cons '(tags . (("t" "nostr") ("t" "emacs")))
+                                                (nnnostr-tests--event ?1 100)))
+      (should (string-search "\nKeywords: nostr, emacs\n" (buffer-string))))))
+
+(ert-deftest nnnostr-backend-link-block-feeds-browse-url ()
+  "Let Gnus collect the https links of the link block from the body."
+  (with-current-buffer (get-buffer-create " *nnnostr-test-article*")
+    (unwind-protect
+        (progn
+          (gnus-article-mode)
+          (let ((inhibit-read-only t))
+            (insert "From: x\n\nhello\n\n-- \nThis note:   https://njump.me/nevent1abc\n"
+                    "Author:      https://njump.me/npub1abc\n"))
+          (let ((gnus-article-buffer (current-buffer)))
+            (gnus-article-add-buttons))
+          (article-goto-body)
+          (backward-char)
+          (should (equal (gnus-collect-urls)
+                         '("https://njump.me/nevent1abc" "https://njump.me/npub1abc"))))
+      (kill-buffer))))
 
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."

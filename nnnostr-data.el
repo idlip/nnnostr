@@ -121,15 +121,40 @@ hex for npub and note."
     (when (string-prefix-p "{" decoded)
       (alist-get 'kind (json-parse-string decoded :object-type 'alist)))))
 
-(defun nnnostr-data-web-url (link)
+(defun nnnostr-data-web-url (link &optional kind)
   "Return the web page for the `nostr:' LINK, from `nnnostr-web-urls'.
+KIND is the event kind when the caller knows it.  Otherwise read it
+from the code; only naddr and nevent codes can hold one.
 Refuse nsec links: NIP-21 forbids them, and they hold a secret key."
   (let ((code (string-remove-prefix "nostr:" link)))
     (when (string-prefix-p "nsec" code)
       (user-error "Refusing to open a link that holds a secret key (nsec)"))
-    (let ((template (or (alist-get (nnnostr-data--code-kind code) nnnostr-web-urls)
-                        (alist-get t nnnostr-web-urls))))
+    (let* ((kind (or kind
+                     (and (string-match-p (rx string-start (or "naddr1" "nevent1")) code)
+                          (nnnostr-data--code-kind code))))
+           (template (or (alist-get kind nnnostr-web-urls)
+                         (alist-get t nnnostr-web-urls))))
       (format template code))))
+
+(defun nnnostr-data-nevent (id &optional author relay)
+  "Return the nevent code of the event ID, as nak encode makes it.
+AUTHOR (a public key in hex) and RELAY are optional hints in the code.
+See NIP-19: https://github.com/nostr-protocol/nips/blob/master/19.md"
+  (string-trim (apply #'nnnostr-data--run-nak "" "encode" "nevent"
+                      (append (and author (list "--author" author))
+                              (and relay (list "--relay" relay))
+                              (list id)))))
+
+(defun nnnostr-data-hashtags (event)
+  "Return the hashtags of EVENT from its \"t\" tags, each once.
+Hashtags are lowercase, on one line, and without commas.
+See NIP-24: https://github.com/nostr-protocol/nips/blob/master/24.md"
+  (delete-dups
+   (delq nil (mapcar (lambda (tag)
+                       (and (equal (car tag) "t")
+                            (nnnostr-data--clean-name
+                             (downcase (string-replace "," " " (or (nth 1 tag) ""))))))
+                     (alist-get 'tags event)))))
 
 (defun nnnostr-data-event-json (event)
   "Return EVENT as a one-line JSON string.
