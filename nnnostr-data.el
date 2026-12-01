@@ -144,6 +144,37 @@ See NIP-10: https://github.com/nostr-protocol/nips/blob/master/10.md"
     (delete-dups (seq-filter #'nnnostr-data-hex-id-p
                              (nnnostr-data--thread-tag-ids e-tags)))))
 
+(defun nnnostr-data-latest (events)
+  "Return the newest of EVENTS.  On a tie, the event with the lowest id wins.
+See NIP-01 on replaceable events:
+https://github.com/nostr-protocol/nips/blob/master/01.md"
+  (car (sort (copy-sequence events)
+             (lambda (event other)
+               (let ((time (alist-get 'created_at event))
+                     (other-time (alist-get 'created_at other)))
+                 (or (> time other-time)
+                     (and (= time other-time)
+                          (string< (alist-get 'id event) (alist-get 'id other)))))))))
+
+(defun nnnostr-data--clean-name (name)
+  "Return NAME on one line, at most 64 characters, or nil if it is empty."
+  (when (stringp name)
+    (let ((clean (string-trim (replace-regexp-in-string (rx (+ cntrl)) " " name))))
+      (unless (string-empty-p clean)
+        (truncate-string-to-width clean 64)))))
+
+(defun nnnostr-data-profile-name (event)
+  "Return the name in the kind 0 profile EVENT, or nil if it has none.
+Prefer display_name, then name.  The content comes from a relay, so a
+profile that is not a JSON object has no name.
+See NIP-24: https://github.com/nostr-protocol/nips/blob/master/24.md"
+  (let ((profile (condition-case nil
+                     (json-parse-string (alist-get 'content event) :object-type 'alist)
+                   (json-error nil))))
+    (when (listp profile)
+      (or (nnnostr-data--clean-name (alist-get 'display_name profile))
+          (nnnostr-data--clean-name (alist-get 'name profile))))))
+
 (provide 'nnnostr-data)
 
 ;;; nnnostr-data.el ends here

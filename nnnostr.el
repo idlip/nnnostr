@@ -143,20 +143,38 @@ Return all stored notes as a list of (NUMBER . EVENT)."
       (error "The group name %s is not an npub" group))
     pubkey))
 
+(defvar nnnostr--names (make-hash-table :test #'equal)
+  "Profile names by public key in hex, for this Emacs session.")
+
 (defun nnnostr--fetch (group)
   "Fetch the latest notes of GROUP, an npub, and store the new ones.
+Also fetch the author's name once per session.
 Return all stored notes as a list of (NUMBER . EVENT)."
   (let ((pubkey (nnnostr--pubkey group)))
     (unless (file-exists-p (nnnostr--store-file group))
       (error "No file for group %s in %s; make the group again with G m"
              group (nnnostr--server-directory)))
-    (nnnostr--store-add group
-                        (nnnostr--by-author
-                         (nnnostr-data-req (list (cons 'kinds [1])
-                                                 (cons 'authors (vector pubkey))
-                                                 (cons 'limit nnnostr-fetch-limit))
-                                           nnnostr-relays)
-                         1 pubkey))))
+    (prog1 (nnnostr--store-add group
+                               (nnnostr--by-author
+                                (nnnostr-data-req (list (cons 'kinds [1])
+                                                        (cons 'authors (vector pubkey))
+                                                        (cons 'limit nnnostr-fetch-limit))
+                                                  nnnostr-relays)
+                                1 pubkey))
+      (unless (gethash pubkey nnnostr--names)
+        (nnnostr--fetch-name pubkey)))))
+
+(defun nnnostr--fetch-name (pubkey)
+  "Fetch the kind 0 profile of PUBKEY and remember its name.
+See NIP-01 and NIP-24: https://github.com/nostr-protocol/nips/blob/master/24.md"
+  (let* ((profiles (nnnostr--by-author
+                    (nnnostr-data-req (list (cons 'kinds [0])
+                                            (cons 'authors (vector pubkey)))
+                                      nnnostr-relays)
+                    0 pubkey))
+         (name (and profiles (nnnostr-data-profile-name (nnnostr-data-latest profiles)))))
+    (when name
+      (puthash pubkey name nnnostr--names))))
 
 (defun nnnostr--by-author (events kind pubkey)
   "Return the EVENTS of KIND by PUBKEY.
@@ -176,13 +194,20 @@ checks signatures, so check the author and kind here."
   (let ((line (car (split-string (string-trim content) "\n"))))
     (truncate-string-to-width (string-replace "\t" " " (or line "")) 80)))
 
+(defun nnnostr--from (group event)
+  "Return the From header of EVENT in GROUP.
+Use the author's profile name when this session knows it, and the npub
+of GROUP as the address, since a group holds the notes of one person."
+  (if-let* ((name (gethash (alist-get 'pubkey event) nnnostr--names)))
+      (message-make-from name (concat group "@nostr"))
+    group))
+
 (defun nnnostr--header (group number event)
-  "Return the Gnus header of EVENT, article NUMBER in GROUP.
-From is the npub of GROUP, since a group holds the notes of one person."
+  "Return the Gnus header of EVENT, article NUMBER in GROUP."
   (make-full-mail-header
    number
    (nnnostr--subject (alist-get 'content event))
-   group
+   (nnnostr--from group event)
    (message-make-date (alist-get 'created_at event))
    (nnnostr--message-id (alist-get 'id event))
    (mapconcat #'nnnostr--message-id (nnnostr-data-thread-ids event) " ")

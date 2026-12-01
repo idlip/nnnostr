@@ -9,11 +9,15 @@
 ;; Live tests read from public relays and never post.  They run only
 ;; with NNNOSTR_TEST_LIVE=1, for example with `just test-live'.
 ;;
-;; test/events.jsonl holds three notes signed with the public test key 01:
+;; test/events.jsonl holds three notes and two profiles signed with the
+;; public test key 01:
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000000 -c 'fixture one' </dev/null
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000100 -c 'fixture two' </dev/null
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000200 -c 'a reply' \
 ;;     -t 'e=35589e880e77b5673dea1b7ff57cd71591bcb58d5b50b01b94066ce703c454c2;;root' </dev/null
+;;   NOSTR_SECRET_KEY=01 nak event -k 0 --ts 1700000050 -c '{"name":"old name"}' </dev/null
+;;   NOSTR_SECRET_KEY=01 nak event -k 0 --ts 1700000300 \
+;;     -c '{"name":"testkey","display_name":"Test Key 01"}' </dev/null
 
 ;;; Code:
 
@@ -236,6 +240,7 @@ variables globally, so give BODY its own copy of both."
           (nnnostr-relays ,relays)
           (nnnostr-fetch-limit nnnostr-fetch-limit)
           (nnnostr-status-string nnnostr-status-string)
+          (nnnostr--names (make-hash-table :test #'equal))
           (nntp-server-buffer (generate-new-buffer " *nnnostr-test-server*")))
       (unwind-protect (progn ,@body)
         (kill-buffer nntp-server-buffer)))))
@@ -258,6 +263,8 @@ variables globally, so give BODY its own copy of both."
      (let ((fields (mapcar (lambda (line) (split-string line "\t"))
                            (split-string (nnnostr-tests--server-text) "\n" t))))
        (should (equal (mapcar #'cadr fields) '("fixture one" "fixture two" "a reply")))
+       (should (equal (nth 2 (car fields))
+                      (concat "Test Key 01 <" nnnostr-tests--npub "@nostr>")))
        (should (equal (nth 5 (nth 2 fields))
                       "<35589e880e77b5673dea1b7ff57cd71591bcb58d5b50b01b94066ce703c454c2@nostr>")))
      (should (equal (nnnostr-request-article 3 nnnostr-tests--npub)
@@ -318,6 +325,54 @@ variables globally, so give BODY its own copy of both."
     (should (equal (nnnostr--by-author (list mine other profile) 1 (make-string 64 ?f))
                    (list mine)))))
 
+(defun nnnostr-tests--profile (content &optional created-at id)
+  "Return a kind 0 event with CONTENT, CREATED-AT and an ID of one hex digit."
+  `((id . ,(make-string 64 (or id ?1))) (kind . 0)
+    (created_at . ,(or created-at 100)) (content . ,content)))
+
+(ert-deftest nnnostr-data-profile-name-prefers-display-name ()
+  "Use display_name, then name, as NIP-24 describes."
+  (should (equal (nnnostr-data-profile-name
+                  (nnnostr-tests--profile "{\"name\":\"a\",\"display_name\":\"Big A\"}"))
+                 "Big A"))
+  (should (equal (nnnostr-data-profile-name
+                  (nnnostr-tests--profile "{\"name\":\"a\",\"display_name\":\"\"}"))
+                 "a")))
+
+(ert-deftest nnnostr-data-profile-name-survives-bad-profiles ()
+  "Return nil for content that is not a JSON object with a name."
+  (dolist (content '("not json" "[\"a\"]" "\"a\"" "{}" "{\"name\":42}"))
+    (should-not (nnnostr-data-profile-name (nnnostr-tests--profile content)))))
+
+(ert-deftest nnnostr-data-profile-name-cleans-the-name ()
+  "Put the name on one line and cut it to 64 characters."
+  (should (equal (nnnostr-data-profile-name
+                  (nnnostr-tests--profile "{\"name\":\" two\\nlines\\tand\\u0007bell \"}"))
+                 "two lines and bell"))
+  (should (= (length (nnnostr-data-profile-name
+                      (nnnostr-tests--profile (format "{\"name\":\"%s\"}" (make-string 100 ?x)))))
+             64)))
+
+(ert-deftest nnnostr-data-latest-picks-the-newest ()
+  "Pick the newest event, and the lowest id on a tie (NIP-01)."
+  (should (equal (alist-get 'content (nnnostr-data-latest
+                                      (list (nnnostr-tests--profile "old" 100 ?1)
+                                            (nnnostr-tests--profile "new" 200 ?2))))
+                 "new"))
+  (should (equal (alist-get 'content (nnnostr-data-latest
+                                      (list (nnnostr-tests--profile "high id" 100 ?b)
+                                            (nnnostr-tests--profile "low id" 100 ?a))))
+                 "low id")))
+
+(ert-deftest nnnostr-backend-from-quotes-special-names ()
+  "Quote a name with special characters, through `message-make-from'."
+  (let ((nnnostr--names (make-hash-table :test #'equal))
+        (event (nnnostr-tests--event ?1 100)))
+    (should (equal (nnnostr--from "npub1x" event) "npub1x"))
+    (puthash (alist-get 'pubkey event) "Ann \"The\" <Admin>" nnnostr--names)
+    (should (equal (nnnostr--from "npub1x" event)
+                   "\"Ann \\\"The\\\" <Admin>\" <npub1x@nostr>"))))
+
 (ert-deftest nnnostr-backend-names-groups-by-server ()
   "Put the server in the group name, so two servers never share a name."
   (should (equal (gnus-group-prefixed-name "npub1x" '(nnnostr "local"))
@@ -335,7 +390,8 @@ variables globally, so give BODY its own copy of both."
       (nnnostr-request-scan npub)
       (should (nnnostr-request-group npub))
       (should (string-match (rx string-start "211 " (group (+ digit))) (nnnostr-tests--server-text)))
-      (should (> (string-to-number (match-string 1 (nnnostr-tests--server-text))) 0)))))
+      (should (> (string-to-number (match-string 1 (nnnostr-tests--server-text))) 0))
+      (should (gethash nnnostr-tests--live-pubkey nnnostr--names)))))
 
 (provide 'nnnostr-tests)
 
