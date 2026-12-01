@@ -174,9 +174,11 @@ Return the process once the relay listens."
 
 (defmacro nnnostr-tests--with-store (&rest body)
   "Run BODY with `nnnostr-directory' set to a new temporary directory."
-  `(let ((nnnostr-directory (file-name-as-directory (make-temp-file "nnnostr-test-" t))))
-     (unwind-protect (progn ,@body)
-       (delete-directory nnnostr-directory t))))
+  (let ((directory (make-symbol "directory")))
+    `(let* ((,directory (file-name-as-directory (make-temp-file "nnnostr-test-" t)))
+            (nnnostr-directory ,directory))
+       (unwind-protect (progn ,@body)
+         (delete-directory ,directory t)))))
 
 (defun nnnostr-tests--numbers (entries)
   "Return an alist of (FIRST-ID-CHARACTER . NUMBER) for ENTRIES."
@@ -225,10 +227,15 @@ Return the process once the relay listens."
   "The npub of the public test key 01, which signed the fixtures.")
 
 (defmacro nnnostr-tests--with-backend (relays &rest body)
-  "Run BODY with an empty store, RELAYS and a fresh server buffer."
+  "Run BODY with an empty store, RELAYS and a fresh server buffer.
+Opening and closing servers changes nnoo state and sets server
+variables globally, so give BODY its own copy of both."
   (declare (indent 1))
   `(nnnostr-tests--with-store
-    (let ((nnnostr-relays ,relays)
+    (let ((nnoo-state-alist (copy-tree nnoo-state-alist))
+          (nnnostr-relays ,relays)
+          (nnnostr-fetch-limit nnnostr-fetch-limit)
+          (nnnostr-status-string nnnostr-status-string)
           (nntp-server-buffer (generate-new-buffer " *nnnostr-test-server*")))
       (unwind-protect (progn ,@body)
         (kill-buffer nntp-server-buffer)))))
@@ -278,7 +285,7 @@ Return the process once the relay listens."
 (ert-deftest nnnostr-backend-lists-groups-from-files ()
   "List each group file as an active line, without the network."
   (nnnostr-tests--with-backend nil
-    (nnnostr--store-add "npub1empty" nil)
+    (make-directory (file-name-directory (nnnostr--store-file "npub1empty")) t)
     (write-region "" nil (nnnostr--store-file "npub1empty") nil 'silent)
     (nnnostr--store-add "npub1two" (list (nnnostr-tests--event ?1 100)
                                          (nnnostr-tests--event ?2 200)))
@@ -290,6 +297,18 @@ Return the process once the relay listens."
   "Answer `gnus-request-list', which Gnus calls on its first start."
   (nnnostr-tests--with-backend nil
     (should (gnus-request-list '(nnnostr "")))))
+
+(ert-deftest nnnostr-backend-keeps-servers-apart ()
+  "Never list or scan a group of one server from another server."
+  (nnnostr-tests--with-backend nil
+    (let ((directory nnnostr-directory))
+      (nnnostr-open-server "a" `((nnnostr-directory ,directory)))
+      (nnnostr--store-add "npub1one" (list (nnnostr-tests--event ?1 100)))
+      (nnnostr-open-server "b" `((nnnostr-directory ,directory)))
+      (should (nnnostr-request-list "b"))
+      (should (equal (nnnostr-tests--server-text) ""))
+      (should (nnnostr-request-list "a"))
+      (should (equal (nnnostr-tests--server-text) "\"npub1one\" 1 1 y\n")))))
 
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."

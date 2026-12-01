@@ -58,9 +58,22 @@ The default is the relays that nak itself falls back to.")
 
 (gnus-declare-backend "nnnostr" 'none)
 
+(defun nnnostr--server-directory ()
+  "Return the directory of the group files of the current server.
+Each server has its own directory, because a Gnus group belongs to
+one server.  The server with an empty name uses \"default\"."
+  (let ((server (nnoo-current-server 'nnnostr)))
+    (file-name-as-directory
+     ;; nnoo names the server "*internal-non-initialized-backend*"
+     ;; before any server is opened (nnoo.el, nnoo-push-server).
+     (expand-file-name (if (member server '(nil "" "*internal-non-initialized-backend*"))
+                           "default"
+                         server)
+                       nnnostr-directory))))
+
 (defun nnnostr--store-file (group)
   "Return the file that stores the notes of GROUP."
-  (expand-file-name (concat group ".jsonl") nnnostr-directory))
+  (expand-file-name (concat group ".jsonl") (nnnostr--server-directory)))
 
 (defun nnnostr--store-read (group)
   "Return the stored notes of GROUP as a list of (NUMBER . EVENT).
@@ -117,10 +130,11 @@ Return all stored notes as a list of (NUMBER . EVENT)."
                              new))))
 
 (defun nnnostr--groups ()
-  "Return the names of all groups, one per file in `nnnostr-directory'."
-  (when (file-directory-p nnnostr-directory)
-    (mapcar #'file-name-base
-            (directory-files nnnostr-directory nil (rx ".jsonl" string-end)))))
+  "Return the names of the groups of the current server, one per file."
+  (let ((directory (nnnostr--server-directory)))
+    (when (file-directory-p directory)
+      (mapcar #'file-name-base
+              (directory-files directory nil (rx ".jsonl" string-end))))))
 
 (defun nnnostr--pubkey (group)
   "Return the public key in hex that GROUP, an npub, names."
@@ -135,7 +149,7 @@ Return all stored notes as a list of (NUMBER . EVENT)."
   (let ((pubkey (nnnostr--pubkey group)))
     (unless (file-exists-p (nnnostr--store-file group))
       (error "No file for group %s in %s; make the group again with G m"
-             group nnnostr-directory))
+             group (nnnostr--server-directory)))
     (nnnostr--store-add group
                         (nnnostr-data-req (list (cons 'kinds [1])
                                                 (cons 'authors (vector pubkey))
