@@ -136,14 +136,29 @@ Refuse nsec links: NIP-21 forbids them, and they hold a secret key."
                          (alist-get t nnnostr-web-urls))))
       (format template code))))
 
-(defun nnnostr-data-nevent (id &optional author relay)
-  "Return the nevent code of the event ID, as nak encode makes it.
-AUTHOR (a public key in hex) and RELAY are optional hints in the code.
+(defun nnnostr-data--pointer-json (pointer relay)
+  "Return POINTER, (ID . AUTHOR), with RELAY as one line of JSON for nak encode."
+  (json-serialize (append (list (cons 'id (car pointer)))
+                          (and (cdr pointer) (list (cons 'author (cdr pointer))))
+                          (and relay (list (cons 'relays (vector relay)))))))
+
+(defun nnnostr-data-nevents (pointers relay)
+  "Return the nevent codes of POINTERS, in order, from one nak call.
+Each pointer is (ID . AUTHOR), where AUTHOR is a public key in hex or
+nil.  RELAY, if not nil, is a hint in every code.
 See NIP-19: https://github.com/nostr-protocol/nips/blob/master/19.md"
-  (string-trim (apply #'nnnostr-data--run-nak "" "encode" "nevent"
-                      (append (and author (list "--author" author))
-                              (and relay (list "--relay" relay))
-                              (list id)))))
+  (when pointers
+    (let ((codes (split-string
+                  (nnnostr-data--run-nak
+                   (mapconcat (lambda (pointer)
+                                (concat (nnnostr-data--pointer-json pointer relay) "\n"))
+                              pointers "")
+                   "encode")
+                  "\n" t)))
+      (unless (= (length codes) (length pointers))
+        (error "The nak encode command returned %d codes for %d events"
+               (length codes) (length pointers)))
+      codes)))
 
 (defun nnnostr-data-follows (event)
   "Return the public keys in hex that the kind 3 follow list EVENT holds.

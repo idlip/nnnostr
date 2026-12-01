@@ -163,6 +163,23 @@ Return all stored notes as a list of (NUMBER . EVENT)."
 (defvar nnnostr--names (make-hash-table :test #'equal)
   "Profile names by public key in hex, for this Emacs session.")
 
+(defvar nnnostr--nevents (make-hash-table :test #'equal)
+  "Nevent codes by event id, for this Emacs session.")
+
+(defun nnnostr--cache-nevents (events)
+  "Encode EVENTS and their parents that have no nevent yet, in one nak call."
+  (let (pointers)
+    (dolist (event events)
+      (push (cons (alist-get 'id event) (alist-get 'pubkey event)) pointers)
+      (when-let* ((parent (car (last (nnnostr-data-thread-ids event)))))
+        (push (cons parent nil) pointers)))
+    (setq pointers (seq-uniq (seq-remove (lambda (pointer) (gethash (car pointer) nnnostr--nevents))
+                                         (nreverse pointers))
+                             (lambda (pointer other) (equal (car pointer) (car other)))))
+    (seq-mapn (lambda (pointer code) (puthash (car pointer) code nnnostr--nevents))
+              pointers
+              (nnnostr-data-nevents pointers (car nnnostr-relays)))))
+
 (defun nnnostr--fetch (group)
   "Fetch the latest notes of GROUP, an npub, and store the new ones.
 Also fetch the author's name once per session.
@@ -248,28 +265,29 @@ ARTICLE is an article number or a Message-ID string."
       (setq start (match-end 0)))
     (delete-dups (nreverse links))))
 
-(defun nnnostr--link-block (group event)
-  "Return the links under EVENT in GROUP, below a signature line.
-Gnus collects https links from the body, so `gnus-summary-browse-url'
-offers these too."
-  (let* ((nevent (nnnostr-data-nevent (alist-get 'id event) (alist-get 'pubkey event)
-                                      (car nnnostr-relays)))
-         (parent (car (last (nnnostr-data-thread-ids event)))))
-    (concat "\n\n-- \n"
-            (format "This note:   %s\n             nostr:%s\n"
-                    (nnnostr-data-web-url nevent 1) nevent)
-            (format "Author:      %s\n" (nnnostr-data-web-url group))
+(defun nnnostr--link-headers (group event nevent)
+  "Return header lines with the links of EVENT in GROUP.
+NEVENT is the nevent code of EVENT.  Archived-At is the RFC 5064 header
+for the place where a message is archived."
+  (let ((parent (car (last (nnnostr-data-thread-ids event)))))
+    (concat (format "Archived-At: <%s>\n" (nnnostr-data-web-url nevent 1))
+            (format "X-Nostr-Event: nostr:%s\n" nevent)
+            (format "X-Nostr-Author: %s\n" (nnnostr-data-web-url group))
             (when parent
-              (format "Replying to: %s\n"
-                      (nnnostr-data-web-url (nnnostr-data-nevent parent) 1)))
-            (mapconcat (lambda (link) (format "Link:        %s\n" (nnnostr-data-web-url link)))
+              (format "X-Nostr-Reply-To: %s\n"
+                      (nnnostr-data-web-url (gethash parent nnnostr--nevents) 1)))
+            (mapconcat (lambda (link) (format "X-Nostr-Link: %s\n" (nnnostr-data-web-url link)))
                        (nnnostr--links (alist-get 'content event))
                        ""))))
 
 (defun nnnostr--insert-article (group number event)
-  "Insert EVENT, article NUMBER in GROUP, as a plain text article."
-  (let ((header (nnnostr--header group number event))
-        (hashtags (nnnostr-data-hashtags event)))
+  "Insert EVENT, article NUMBER in GROUP, as a plain text article.
+The headers hold all links.  The body ends with the web page of the
+note, because `gnus-summary-browse-url' reads links from the body only."
+  (let* ((header (nnnostr--header group number event))
+         (hashtags (nnnostr-data-hashtags event))
+         (nevent (progn (nnnostr--cache-nevents (list event))
+                        (gethash (alist-get 'id event) nnnostr--nevents))))
     (insert "From: " (mail-header-from header) "\n"
             "Subject: " (mail-header-subject header) "\n"
             "Date: " (mail-header-date header) "\n"
@@ -278,10 +296,11 @@ offers these too."
       (insert "References: " (mail-header-references header) "\n"))
     (when hashtags
       (insert "Keywords: " (string-join hashtags ", ") "\n"))
+    (insert (nnnostr--link-headers group event nevent))
     ;; Same as nnrss.el: the body is already decoded text.
     (insert "Content-Type: text/plain; charset=gnus-decoded\n\n"
             (alist-get 'content event)
-            (nnnostr--link-block group event))))
+            "\n\nLink: " (nnnostr-data-web-url nevent 1) "\n")))
 
 (defun nnnostr--change-server (server)
   "Make SERVER the current nnnostr server, and open it if needed."
@@ -370,12 +389,18 @@ With DONT-CHECK, do nothing.  `nnnostr-request-scan' fetches new notes."
 (deffoo nnnostr-retrieve-headers (articles &optional group server _fetch-old)
   "Insert NOV lines for ARTICLES of GROUP on SERVER."
   (nnnostr--change-server server)
-  (let ((entries (nnnostr--store-read group)))
+  (let* ((entries (nnnostr--store-read group))
+         (wanted (delq nil (mapcar (lambda (article) (nnnostr--find-entry article entries))
+                                   articles))))
     (with-current-buffer nntp-server-buffer
       (erase-buffer)
-      (dolist (article articles)
-        (when-let* ((entry (nnnostr--find-entry article entries)))
-          (nnheader-insert-nov (nnnostr--header group (car entry) (cdr entry)))))))
+      (dolist (entry wanted)
+        (nnheader-insert-nov (nnnostr--header group (car entry) (cdr entry)))))
+    ;; Encode the links of the whole summary now, so that opening an
+    ;; article needs no nak call.  Links are extra, so only report.
+    (condition-case err
+        (nnnostr--cache-nevents (mapcar #'cdr wanted))
+      (error (nnnostr--report (error-message-string err)))))
   'nov)
 
 (deffoo nnnostr-request-article (article &optional group server to-buffer)

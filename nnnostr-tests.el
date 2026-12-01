@@ -243,6 +243,7 @@ variables globally, so give BODY its own copy of both."
           (nnnostr-fetch-limit nnnostr-fetch-limit)
           (nnnostr-status-string nnnostr-status-string)
           (nnnostr--names (make-hash-table :test #'equal))
+          (nnnostr--nevents (make-hash-table :test #'equal))
           (nnnostr-npub nil)
           (nnnostr-follows nil)
           (nntp-server-buffer (generate-new-buffer " *nnnostr-test-server*")))
@@ -274,8 +275,10 @@ variables globally, so give BODY its own copy of both."
      (should (equal (nnnostr-request-article 3 nnnostr-tests--npub)
                     (cons nnnostr-tests--npub 3)))
      (should (string-search "\nReferences: <35589e88" (nnnostr-tests--server-text)))
-     (should (string-search "\n\na reply\n\n-- \nThis note:   https://njump.me/nevent1" (nnnostr-tests--server-text)))
-     (should (string-search "\nReplying to: https://njump.me/nevent1" (nnnostr-tests--server-text)))
+     (should (string-search "\nX-Nostr-Reply-To: https://njump.me/nevent1" (nnnostr-tests--server-text)))
+     (should (string-match (rx "\nArchived-At: <" (group (+ (not ">"))) ">\n") (nnnostr-tests--server-text)))
+     (should (string-suffix-p (concat "\n\na reply\n\nLink: " (match-string 1 (nnnostr-tests--server-text)) "\n")
+                              (nnnostr-tests--server-text)))
      (should (equal (nnnostr-request-article
                      "<f0ceb8f83765c8634d215278951ae4f9d8161a295eaae9de070d68536c15857d@nostr>"
                      nnnostr-tests--npub)
@@ -435,27 +438,28 @@ variables globally, so give BODY its own copy of both."
 
 (ert-deftest nnnostr-backend-article-has-keywords ()
   "Put the hashtags of a note in a Keywords header."
-  (cl-letf (((symbol-function 'nnnostr--link-block) (lambda (&rest _) "")))
+  (cl-letf (((symbol-function 'nnnostr--link-headers) (lambda (&rest _) ""))
+            ((symbol-function 'nnnostr--cache-nevents) #'ignore)
+            ((symbol-function 'nnnostr-data-web-url) (lambda (&rest _) "https://x")))
     (with-temp-buffer
       (nnnostr--insert-article "npub1x" 1 (cons '(tags . (("t" "nostr") ("t" "emacs")))
                                                 (nnnostr-tests--event ?1 100)))
       (should (string-search "\nKeywords: nostr, emacs\n" (buffer-string))))))
 
-(ert-deftest nnnostr-backend-link-block-feeds-browse-url ()
-  "Let Gnus collect the https links of the link block from the body."
+(ert-deftest nnnostr-backend-link-feeds-browse-url ()
+  "Let Gnus collect the web page of the note from the body."
   (with-current-buffer (get-buffer-create " *nnnostr-test-article*")
     (unwind-protect
         (progn
           (gnus-article-mode)
           (let ((inhibit-read-only t))
-            (insert "From: x\n\nhello\n\n-- \nThis note:   https://njump.me/nevent1abc\n"
-                    "Author:      https://njump.me/npub1abc\n"))
+            (insert "From: x\nArchived-At: <https://njump.me/nevent1abc>\n\n"
+                    "hello\n\nLink: https://njump.me/nevent1abc\n"))
           (let ((gnus-article-buffer (current-buffer)))
             (gnus-article-add-buttons))
           (article-goto-body)
           (backward-char)
-          (should (equal (gnus-collect-urls)
-                         '("https://njump.me/nevent1abc" "https://njump.me/npub1abc"))))
+          (should (equal (gnus-collect-urls) '("https://njump.me/nevent1abc"))))
       (kill-buffer))))
 
 (defconst nnnostr-tests--fiatjaf-npub
@@ -499,6 +503,50 @@ variables globally, so give BODY its own copy of both."
       (should (nnnostr-request-newgroups nil))
       (should (string-search "decode" nnnostr-status-string))
       (should (equal (nnnostr-tests--server-text) "")))))
+
+(ert-deftest nnnostr-data-nevents-in-one-call ()
+  "Encode several events in one call, the same as one at a time."
+  (skip-unless (executable-find "nak"))
+  (should (equal (nnnostr-data-nevents
+                  (list (cons "051dd65249647ca198e619991fc73e4f0b7cfdb73debe9b913f5fc02865610b8"
+                              nnnostr-tests--live-pubkey)
+                        (cons "5ae46aa26afccf1474e3e95f24c69a11ef6929057509fd7e1e913e81a42cb901" nil))
+                  "wss://nos.lol")
+                 '("nevent1qqsq28wk2fykgl9pnrnpnxglculy7zmulkmnm6lfhyfltlqzsetppwqpp4mhxue69uhkummn9ekx7mqzyqalp33lewf5vdq847t6te0wvnags0gs0mu72kz8938tn24wlfze6zcetqu"
+                   "nevent1qqs94er25f40enc5wn37jheyc6dprmmf9yzh2z0a0c0fz05p5sktjqgpp4mhxue69uhkummn9ekx7mq0lxguy")))
+  (should-not (nnnostr-data-nevents nil "wss://nos.lol")))
+
+(ert-deftest nnnostr-backend-encodes-a-summary-in-one-call ()
+  "Encode a whole summary and its parents once, then open articles without nak."
+  (nnnostr-tests--with-backend '("wss://relay.example")
+    (let ((calls 0)
+          (events (mapcar (lambda (line) (json-parse-string line :object-type 'alist
+                                                            :array-type 'list))
+                          (seq-take (split-string (with-temp-buffer
+                                                    (insert-file-contents
+                                                     (expand-file-name "test/events.jsonl"
+                                                                       nnnostr-tests--directory))
+                                                    (buffer-string))
+                                                  "\n" t)
+                                    3))))
+      (make-directory (file-name-directory (nnnostr--store-file "npub1x")) t)
+      (nnnostr--store-add "npub1x" events)
+      (cl-letf (((symbol-function 'nnnostr-data-nevents)
+                 (lambda (pointers _relay)
+                   (when pointers (setq calls (1+ calls)))
+                   (mapcar (lambda (pointer) (concat "nevent1" (substring (car pointer) 0 8)))
+                           pointers)))
+                ((symbol-function 'nnnostr-data-web-url)
+                 (lambda (link &rest _) (concat "https://web/" link))))
+        (should (eq (nnnostr-retrieve-headers '(1 2 3) "npub1x") 'nov))
+        (should (= calls 1))
+        (should (= (hash-table-count nnnostr--nevents) 3))
+        (should (equal (nnnostr-request-article 3 "npub1x") '("npub1x" . 3)))
+        (should (= calls 1))
+        (should (string-search "\nArchived-At: <https://web/nevent1155a15dc>\n"
+                               (nnnostr-tests--server-text)))
+        (should (string-search "\nX-Nostr-Reply-To: https://web/nevent135589e88\n"
+                               (nnnostr-tests--server-text)))))))
 
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."
