@@ -1,11 +1,29 @@
 relay_port := "10547"
 
+# Public test key, as in nak's cli_test.go. Never use it outside nak serve.
+test_key := "01"
+
 default:
     @just --list
 
 # Run an in-memory test relay on ws://localhost:10547.
 relay:
     nak serve --port {{relay_port}}
+
+# Query the local relay, for example: just req -k 1
+[positional-arguments]
+req *args:
+    nak req "$@" ws://localhost:{{relay_port}}
+
+# Publish a note to the local relay as the test key, for example: just post 'hello'
+[positional-arguments]
+post content *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    content="$1"
+    shift
+    for arg in "$@"; do case "$arg" in *://*) echo "post: only the local relay is allowed" >&2; exit 1;; esac; done
+    NOSTR_SECRET_KEY={{test_key}} nak event -c "$content" "$@" ws://localhost:{{relay_port}}
 
 # Print the text of one NIP, for example: just nip 10
 nip number:
