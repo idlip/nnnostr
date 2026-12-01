@@ -103,15 +103,17 @@ it exits with a failure."
             (buffer-string)))
       (delete-file error-file))))
 
-(defun nnnostr-data-req (filter relays)
+(defun nnnostr-data-req (filter relays &optional outbox)
   "Return the events that match FILTER on RELAYS.
+With OUTBOX, also read from the write relays of each author (NIP-65).
 FILTER is a NIP-01 filter as an alist, for example
   ((kinds . [1]) (authors . [\"<hex public key>\"])).
 RELAYS is a list of relay URLs.  Each event is an alist.
 Signal an error when nak fails.  Reading needs no key.
 See NIP-01: https://github.com/nostr-protocol/nips/blob/master/01.md"
   (with-temp-buffer
-    (insert (apply #'nnnostr-data--run-nak (json-serialize filter) "req" relays))
+    (insert (apply #'nnnostr-data--run-nak (json-serialize filter) "req"
+                  (append (and outbox (list "--outbox")) relays)))
     (nnnostr-data-parse-lines)))
 
 (defun nnnostr-data-decode (code)
@@ -234,12 +236,14 @@ Stop PROCESS and signal an error when the time runs out."
       (delete-process process)
       (error "The nak event command took more than %s seconds and was stopped" seconds))))
 
-(defun nnnostr-data-publish (event npub relays)
+(defun nnnostr-data-publish (event npub relays &optional outbox)
   "Sign EVENT with the key of NPUB, publish it to RELAYS, and return it signed.
+With OUTBOX, also publish to your write relays and to the read relays
+of each person in a p tag (NIP-65).
 The key comes from auth-source now, and goes to nak only through
 NOSTR_SECRET_KEY.  Error messages never show the key.  Wait at most
 `nnnostr-sign-timeout' seconds."
-  (unless relays
+  (unless (or relays outbox)
     (user-error "No relays to publish to"))
   (let* ((secret (nnnostr-data--secret npub))
          (pubkey (nnnostr-data-decode npub))
@@ -249,7 +253,8 @@ NOSTR_SECRET_KEY.  Error messages never show the key.  Wait at most
                                     :noquery t :sentinel #'ignore))
          (process-environment (cons (concat "NOSTR_SECRET_KEY=" secret) process-environment))
          (process (make-process :name "nnnostr-nak" :buffer output :stderr stderr
-                                :command (cons (nnnostr-data--program) (cons "event" relays))
+                                :command (append (list (nnnostr-data--program) "event")
+                                                 (and outbox (list "--outbox")) relays)
                                 :connection-type 'pipe :coding 'utf-8-unix
                                 :noquery t :sentinel #'ignore)))
     (unwind-protect

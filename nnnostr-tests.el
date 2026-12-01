@@ -245,6 +245,7 @@ variables globally, so give BODY its own copy of both."
           (nnnostr--names (make-hash-table :test #'equal))
           (nnnostr--nevents (make-hash-table :test #'equal))
           (nnnostr-npub nil)
+          (nnnostr-outbox nil)
           (nnnostr-follows nil)
           (nntp-server-buffer (generate-new-buffer " *nnnostr-test-server*")))
       (unwind-protect (progn ,@body)
@@ -735,12 +736,34 @@ variables globally, so give BODY its own copy of both."
           (should-not (nnnostr-request-post))
           (should (string-search "is not in group" nnnostr-status-string)))))))
 
+(ert-deftest nnnostr-data-passes-outbox-to-nak ()
+  "Pass --outbox to nak req only when asked."
+  (let (calls)
+    (cl-letf (((symbol-function 'nnnostr-data--run-nak)
+               (lambda (_input &rest arguments) (push arguments calls) "")))
+      (nnnostr-data-req '((kinds . [1])) '("ws://r") t)
+      (nnnostr-data-req '((kinds . [1])) '("ws://r")))
+    (should (equal calls '(("req" "ws://r") ("req" "--outbox" "ws://r"))))))
+
+(ert-deftest nnnostr-data-publish-passes-outbox-to-nak ()
+  "Pass --outbox to nak event when asked, even with no extra relays."
+  (nnnostr-tests--with-secret nnnostr-tests--secret
+    (let (command)
+      (cl-letf (((symbol-function 'nnnostr-data-decode) (lambda (_) "79be"))
+                ((symbol-function 'make-process)
+                 (lambda (&rest arguments)
+                   (setq command (plist-get arguments :command))
+                   (error "Stop before running"))))
+        (should-error (nnnostr-data-publish (nnnostr-data-note "x") "npub1x" nil t))
+        (should (equal (cdr command) '("event" "--outbox")))))))
+
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."
   (skip-unless (and (equal (getenv "NNNOSTR_TEST_LIVE") "1")
                     (executable-find "nak")))
   (nnnostr-tests--with-backend nnnostr-tests--live-relays
-    (let ((npub "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6"))
+    (let ((npub "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6")
+          (nnnostr-outbox t))
       (should (nnnostr-request-create-group npub))
       (nnnostr-request-scan npub)
       (should (nnnostr-request-group npub))

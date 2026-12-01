@@ -51,6 +51,14 @@
   "Relays to read notes from.
 The default is the relays that nak itself falls back to.")
 
+(defvoo nnnostr-outbox t
+  "Non-nil means use the relays that people list for themselves.
+Read notes from the write relays of each author, and publish to your
+write relays and to the read relays of the people you tag.  Set it to
+nil for a server that must only talk to `nnnostr-relays', such as a
+local test relay.  See NIP-65:
+https://github.com/nostr-protocol/nips/blob/master/65.md")
+
 (defvoo nnnostr-fetch-limit 100
   "Most notes to fetch for a group each time Gnus checks it.")
 
@@ -194,7 +202,7 @@ Return all stored notes as a list of (NUMBER . EVENT)."
                                 (nnnostr-data-req (list (cons 'kinds [1])
                                                         (cons 'authors (vector pubkey))
                                                         (cons 'limit nnnostr-fetch-limit))
-                                                  nnnostr-relays)
+                                                  nnnostr-relays nnnostr-outbox)
                                 1 pubkey))
       (unless (gethash pubkey nnnostr--names)
         (nnnostr--fetch-name pubkey)))))
@@ -205,7 +213,7 @@ See NIP-01 and NIP-24: https://github.com/nostr-protocol/nips/blob/master/24.md"
   (let* ((profiles (nnnostr--by-author
                     (nnnostr-data-req (list (cons 'kinds [0])
                                             (cons 'authors (vector pubkey)))
-                                      nnnostr-relays)
+                                      nnnostr-relays nnnostr-outbox)
                     0 pubkey))
          (name (and profiles (nnnostr-data-profile-name (nnnostr-data-latest profiles)))))
     (when name
@@ -335,7 +343,7 @@ note, because `gnus-summary-browse-url' reads links from the body only."
   "Return the npubs in the newest follow list of PUBKEY, from the relays."
   (let ((lists (nnnostr--by-author
                 (nnnostr-data-req (list (cons 'kinds [3]) (cons 'authors (vector pubkey)))
-                                  nnnostr-relays)
+                                  nnnostr-relays nnnostr-outbox)
                 3 pubkey)))
     (and lists (nnnostr-data-npubs (nnnostr-data-follows (nnnostr-data-latest lists))))))
 
@@ -448,7 +456,8 @@ The last Message-ID in References is the parent.  Find it in GROUP."
       (lambda (window answer)
         (quit-window t window)
         answer)
-    (insert (format "Publish this note to %s?\n\n" (string-join nnnostr-relays " "))
+    (insert (format "Publish this note to %s%s?\n\n" (string-join nnnostr-relays " ")
+                    (if nnnostr-outbox ", your write relays and the read relays of tagged people" ""))
             (nnnostr-data-event-json note) "\n")
     (yes-or-no-p (format "Publish to %d relays? " (length nnnostr-relays)))))
 
@@ -466,7 +475,7 @@ and sign with the key of `nnnostr-npub'.  Return t when published."
                                         (and group (nnnostr--draft-parent group))
                                         (car nnnostr-relays))))
           (if (nnnostr--confirm-publish note)
-              (progn (nnnostr-data-publish note nnnostr-npub nnnostr-relays) t)
+              (progn (nnnostr-data-publish note nnnostr-npub nnnostr-relays nnnostr-outbox) t)
             (nnheader-report 'nnnostr "Not published"))))
     (error (nnnostr--report (error-message-string err)))))
 
