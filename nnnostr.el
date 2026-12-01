@@ -56,7 +56,7 @@ The default is the relays that nak itself falls back to.")
 
 (nnoo-define-basics nnnostr)
 
-(gnus-declare-backend "nnnostr" 'none)
+(gnus-declare-backend "nnnostr" 'none 'address)
 
 (defun nnnostr--server-directory ()
   "Return the directory of the group files of the current server.

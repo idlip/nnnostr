@@ -318,6 +318,13 @@ variables globally, so give BODY its own copy of both."
     (should (equal (nnnostr--by-author (list mine other profile) 1 (make-string 64 ?f))
                    (list mine)))))
 
+(ert-deftest nnnostr-backend-names-groups-by-server ()
+  "Put the server in the group name, so two servers never share a name."
+  (should (equal (gnus-group-prefixed-name "npub1x" '(nnnostr "local"))
+                 "nnnostr+local:npub1x"))
+  (should (equal (gnus-group-prefixed-name "npub1x" '(nnnostr ""))
+                 "nnnostr:npub1x")))
+
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."
   (skip-unless (and (equal (getenv "NNNOSTR_TEST_LIVE") "1")
