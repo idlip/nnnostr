@@ -191,33 +191,33 @@ Return all stored notes as a list of (NUMBER . EVENT)."
 
 (defun nnnostr--fetch (group)
   "Fetch the latest notes of GROUP, an npub, and store the new ones.
-Also fetch the author's name once per session.
+Also fetch the names of the authors that this session does not know.
 Return all stored notes as a list of (NUMBER . EVENT)."
   (let ((pubkey (nnnostr--pubkey group)))
     (unless (file-exists-p (nnnostr--store-file group))
       (error "No file for group %s in %s; make the group again with G m"
              group (nnnostr--server-directory)))
-    (prog1 (nnnostr--store-add group
-                               (nnnostr--by-author
-                                (nnnostr-data-req (list (cons 'kinds [1])
-                                                        (cons 'authors (vector pubkey))
-                                                        (cons 'limit nnnostr-fetch-limit))
-                                                  nnnostr-relays nnnostr-outbox)
-                                1 pubkey))
-      (unless (gethash pubkey nnnostr--names)
-        (nnnostr--fetch-name pubkey)))))
+    (let ((entries (nnnostr--store-add group
+                                       (nnnostr--by-author
+                                        (nnnostr-data-req (list (cons 'kinds [1])
+                                                                (cons 'authors (vector pubkey))
+                                                                (cons 'limit nnnostr-fetch-limit))
+                                                          nnnostr-relays nnnostr-outbox)
+                                        1 pubkey))))
+      (nnnostr--fetch-names (mapcar (lambda (entry) (alist-get 'pubkey (cdr entry))) entries))
+      entries)))
 
-(defun nnnostr--fetch-name (pubkey)
-  "Fetch the kind 0 profile of PUBKEY and remember its name.
+(defun nnnostr--fetch-names (pubkeys)
+  "Fetch the profiles of the PUBKEYS that have no name yet, in one call.
 See NIP-01 and NIP-24: https://github.com/nostr-protocol/nips/blob/master/24.md"
-  (let* ((profiles (nnnostr--by-author
-                    (nnnostr-data-req (list (cons 'kinds [0])
-                                            (cons 'authors (vector pubkey)))
-                                      nnnostr-relays nnnostr-outbox)
-                    0 pubkey))
-         (name (and profiles (nnnostr-data-profile-name (nnnostr-data-latest profiles)))))
-    (when name
-      (puthash pubkey name nnnostr--names))))
+  (when-let* ((new (seq-uniq (seq-remove (lambda (pubkey) (gethash pubkey nnnostr--names))
+                                         pubkeys))))
+    (let ((profiles (nnnostr-data-req (list (cons 'kinds [0]) (cons 'authors (vconcat new)))
+                                      nnnostr-relays nnnostr-outbox)))
+      (dolist (pubkey new)
+        (when-let* ((own (nnnostr--by-author profiles 0 pubkey))
+                    (name (nnnostr-data-profile-name (nnnostr-data-latest own))))
+          (puthash pubkey name nnnostr--names))))))
 
 (defun nnnostr--by-author (events kind pubkey)
   "Return the EVENTS of KIND by PUBKEY.
@@ -237,20 +237,38 @@ checks signatures, so check the author and kind here."
   (let ((line (car (split-string (string-trim content) "\n"))))
     (truncate-string-to-width (string-replace "\t" " " (or line "")) 80)))
 
-(defun nnnostr--from (group event)
-  "Return the From header of EVENT in GROUP.
-Use the author's profile name when this session knows it, and the npub
-of GROUP as the address, since a group holds the notes of one person."
-  (if-let* ((name (gethash (alist-get 'pubkey event) nnnostr--names)))
-      (message-make-from name (concat group "@nostr"))
-    group))
+(defvar nnnostr--npubs (make-hash-table :test #'equal)
+  "Npubs by public key in hex, for this Emacs session.")
 
-(defun nnnostr--header (group number event)
-  "Return the Gnus header of EVENT, article NUMBER in GROUP."
+(defun nnnostr--cache-npubs (events)
+  "Encode the authors of EVENTS that have no npub yet, in one nak call."
+  (let ((new (seq-uniq (seq-remove (lambda (pubkey) (gethash pubkey nnnostr--npubs))
+                                   (mapcar (lambda (event) (alist-get 'pubkey event)) events)))))
+    (seq-mapn (lambda (pubkey npub) (puthash pubkey npub nnnostr--npubs))
+              new (nnnostr-data-npubs new))))
+
+(defun nnnostr--cache-codes (events)
+  "Encode the npubs and nevents that EVENTS need, with one nak call each."
+  (nnnostr--cache-npubs events)
+  (nnnostr--cache-nevents events))
+
+(defun nnnostr--npub (event)
+  "Return the npub of the author of EVENT, or the hex key if it is not known."
+  (let ((pubkey (alist-get 'pubkey event)))
+    (gethash pubkey nnnostr--npubs pubkey)))
+
+(defun nnnostr--from (event)
+  "Return the From header of EVENT: the author's profile name and npub."
+  (if-let* ((name (gethash (alist-get 'pubkey event) nnnostr--names)))
+      (message-make-from name (concat (nnnostr--npub event) "@nostr"))
+    (nnnostr--npub event)))
+
+(defun nnnostr--header (number event)
+  "Return the Gnus header of EVENT, article NUMBER."
   (make-full-mail-header
    number
    (nnnostr--subject (alist-get 'content event))
-   (nnnostr--from group event)
+   (nnnostr--from event)
    (message-make-date (alist-get 'created_at event))
    (nnnostr--message-id (alist-get 'id event))
    (mapconcat #'nnnostr--message-id (nnnostr-data-thread-ids event) " ")
@@ -274,14 +292,14 @@ ARTICLE is an article number or a Message-ID string."
       (setq start (match-end 0)))
     (delete-dups (nreverse links))))
 
-(defun nnnostr--link-headers (group event nevent)
-  "Return header lines with the links of EVENT in GROUP.
+(defun nnnostr--link-headers (event nevent)
+  "Return header lines with the links of EVENT.
 NEVENT is the nevent code of EVENT.  Archived-At is the RFC 5064 header
 for the place where a message is archived."
   (let ((parent (car (last (nnnostr-data-thread-ids event)))))
     (concat (format "Archived-At: <%s>\n" (nnnostr-data-web-url nevent 1))
             (format "X-Nostr-Event: nostr:%s\n" nevent)
-            (format "X-Nostr-Author: %s\n" (nnnostr-data-web-url group))
+            (format "X-Nostr-Author: %s\n" (nnnostr-data-web-url (nnnostr--npub event)))
             (when parent
               (format "X-Nostr-Reply-To: %s\n"
                       (nnnostr-data-web-url (gethash parent nnnostr--nevents) 1)))
@@ -293,10 +311,10 @@ for the place where a message is archived."
   "Insert EVENT, article NUMBER in GROUP, as a plain text article.
 The headers hold all links.  The body ends with the web page of the
 note, because `gnus-summary-browse-url' reads links from the body only."
-  (let* ((header (nnnostr--header group number event))
+  (nnnostr--cache-codes (list event))
+  (let* ((header (nnnostr--header number event))
          (hashtags (nnnostr-data-hashtags event))
-         (nevent (progn (nnnostr--cache-nevents (list event))
-                        (gethash (alist-get 'id event) nnnostr--nevents))))
+         (nevent (gethash (alist-get 'id event) nnnostr--nevents)))
     (insert "From: " (mail-header-from header) "\n"
             "Newsgroups: " group "\n"
             "Subject: " (mail-header-subject header) "\n"
@@ -306,7 +324,7 @@ note, because `gnus-summary-browse-url' reads links from the body only."
       (insert "References: " (mail-header-references header) "\n"))
     (when hashtags
       (insert "Keywords: " (string-join hashtags ", ") "\n"))
-    (insert (nnnostr--link-headers group event nevent))
+    (insert (nnnostr--link-headers event nevent))
     ;; Same as nnrss.el: the body is already decoded text.
     (insert "Content-Type: text/plain; charset=gnus-decoded\n\n"
             (alist-get 'content event)
@@ -402,15 +420,16 @@ With DONT-CHECK, do nothing.  `nnnostr-request-scan' fetches new notes."
   (let* ((entries (nnnostr--store-read group))
          (wanted (delq nil (mapcar (lambda (article) (nnnostr--find-entry article entries))
                                    articles))))
+    ;; Encode the codes of the whole summary at once, so that opening an
+    ;; article needs no nak call.  Without them From shows the hex key,
+    ;; so only report a failure.
+    (condition-case err
+        (nnnostr--cache-codes (mapcar #'cdr wanted))
+      (error (nnnostr--report (error-message-string err))))
     (with-current-buffer nntp-server-buffer
       (erase-buffer)
       (dolist (entry wanted)
-        (nnheader-insert-nov (nnnostr--header group (car entry) (cdr entry)))))
-    ;; Encode the links of the whole summary now, so that opening an
-    ;; article needs no nak call.  Links are extra, so only report.
-    (condition-case err
-        (nnnostr--cache-nevents (mapcar #'cdr wanted))
-      (error (nnnostr--report (error-message-string err)))))
+        (nnheader-insert-nov (nnnostr--header (car entry) (cdr entry))))))
   'nov)
 
 (deffoo nnnostr-request-article (article &optional group server to-buffer)

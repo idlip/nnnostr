@@ -126,6 +126,12 @@ Return the process once the relay listens."
 (defconst nnnostr-tests--other (make-string 64 ?c)
   "A valid event id used as a mention.")
 
+(defconst nnnostr-tests--alice (make-string 64 ?d)
+  "A public key in hex for reply and name tests.")
+
+(defconst nnnostr-tests--bob (make-string 64 ?e)
+  "Another public key in hex for reply and name tests.")
+
 (defun nnnostr-tests--note (&rest tags)
   "Return a kind 1 event alist with TAGS."
   `((kind . 1) (tags . ,tags) (content . "hello")))
@@ -244,6 +250,7 @@ variables globally, so give BODY its own copy of both."
           (nnnostr-status-string nnnostr-status-string)
           (nnnostr--names (make-hash-table :test #'equal))
           (nnnostr--nevents (make-hash-table :test #'equal))
+          (nnnostr--npubs (make-hash-table :test #'equal))
           (nnnostr-npub nil)
           (nnnostr-outbox nil)
           (nnnostr-follows nil)
@@ -373,13 +380,39 @@ variables globally, so give BODY its own copy of both."
                                             (nnnostr-tests--profile "low id" 100 ?a))))
                  "low id")))
 
+(ert-deftest nnnostr-backend-fetches-names-in-one-call ()
+  "Fetch the names of many new authors in one call, each from its own profile."
+  (let ((nnnostr--names (make-hash-table :test #'equal))
+        (calls 0))
+    (puthash nnnostr-tests--bob "Known" nnnostr--names)
+    (cl-letf (((symbol-function 'nnnostr-data-req)
+               (lambda (filter &rest _)
+                 (setq calls (1+ calls))
+                 (should (equal (alist-get 'authors filter) (vector nnnostr-tests--alice nnnostr-tests--root)))
+                 (list `((kind . 0) (pubkey . ,nnnostr-tests--alice) (id . "1") (created_at . 1)
+                         (content . "{\"name\":\"old\"}"))
+                       `((kind . 0) (pubkey . ,nnnostr-tests--alice) (id . "2") (created_at . 2)
+                         (content . "{\"name\":\"Alice\"}"))
+                       `((kind . 0) (pubkey . ,nnnostr-tests--other) (id . "3") (created_at . 3)
+                         (content . "{\"name\":\"Intruder\"}"))))))
+      (nnnostr--fetch-names (list nnnostr-tests--alice nnnostr-tests--bob nnnostr-tests--alice
+                                  nnnostr-tests--root)))
+    (should (= calls 1))
+    (should (equal (gethash nnnostr-tests--alice nnnostr--names) "Alice"))
+    (should (equal (gethash nnnostr-tests--bob nnnostr--names) "Known"))
+    (should-not (gethash nnnostr-tests--root nnnostr--names))
+    (should-not (gethash nnnostr-tests--other nnnostr--names))))
+
 (ert-deftest nnnostr-backend-from-quotes-special-names ()
   "Quote a name with special characters, through `message-make-from'."
   (let ((nnnostr--names (make-hash-table :test #'equal))
+        (nnnostr--npubs (make-hash-table :test #'equal))
         (event (nnnostr-tests--event ?1 100)))
-    (should (equal (nnnostr--from "npub1x" event) "npub1x"))
+    (should (equal (nnnostr--from event) (alist-get 'pubkey event)))
+    (puthash (alist-get 'pubkey event) "npub1x" nnnostr--npubs)
+    (should (equal (nnnostr--from event) "npub1x"))
     (puthash (alist-get 'pubkey event) "Ann \"The\" <Admin>" nnnostr--names)
-    (should (equal (nnnostr--from "npub1x" event)
+    (should (equal (nnnostr--from event)
                    "\"Ann \\\"The\\\" <Admin>\" <npub1x@nostr>"))))
 
 (ert-deftest nnnostr-backend-names-groups-by-server ()
@@ -440,7 +473,7 @@ variables globally, so give BODY its own copy of both."
 (ert-deftest nnnostr-backend-article-has-keywords ()
   "Put the hashtags of a note in a Keywords header."
   (cl-letf (((symbol-function 'nnnostr--link-headers) (lambda (&rest _) ""))
-            ((symbol-function 'nnnostr--cache-nevents) #'ignore)
+            ((symbol-function 'nnnostr--cache-codes) #'ignore)
             ((symbol-function 'nnnostr-data-web-url) (lambda (&rest _) "https://x")))
     (with-temp-buffer
       (nnnostr--insert-article "npub1x" 1 (cons '(tags . (("t" "nostr") ("t" "emacs")))
@@ -532,7 +565,9 @@ variables globally, so give BODY its own copy of both."
                                     3))))
       (make-directory (file-name-directory (nnnostr--store-file "npub1x")) t)
       (nnnostr--store-add "npub1x" events)
-      (cl-letf (((symbol-function 'nnnostr-data-nevents)
+      (cl-letf (((symbol-function 'nnnostr-data-npubs)
+                 (lambda (pubkeys) (mapcar (lambda (pubkey) (concat "npub1" (substring pubkey 0 4))) pubkeys)))
+                ((symbol-function 'nnnostr-data-nevents)
                  (lambda (pointers _relay)
                    (when pointers (setq calls (1+ calls)))
                    (mapcar (lambda (pointer) (concat "nevent1" (substring (car pointer) 0 8)))
@@ -548,12 +583,6 @@ variables globally, so give BODY its own copy of both."
                                (nnnostr-tests--server-text)))
         (should (string-search "\nX-Nostr-Reply-To: https://web/nevent135589e88\n"
                                (nnnostr-tests--server-text)))))))
-
-(defconst nnnostr-tests--alice (make-string 64 ?d)
-  "A public key in hex for reply tests.")
-
-(defconst nnnostr-tests--bob (make-string 64 ?e)
-  "Another public key in hex for reply tests.")
 
 (ert-deftest nnnostr-data-note-without-parent ()
   "Make a new note with no tags, which serializes as an empty array."
