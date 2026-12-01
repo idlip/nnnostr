@@ -189,23 +189,49 @@ Return all stored notes as a list of (NUMBER . EVENT)."
               pointers
               (nnnostr-data-nevents pointers (car nnnostr-relays)))))
 
-(defun nnnostr--fetch (group)
-  "Fetch the latest notes of GROUP, an npub, and store the new ones.
-Also fetch the names of the authors that this session does not know.
-Return all stored notes as a list of (NUMBER . EVENT)."
+(defconst nnnostr-mentions-group "mentions"
+  "The group with notes from other people that tag `nnnostr-npub'.")
+
+(defun nnnostr--notes-by (group)
+  "Return the latest kind 1 notes of the person that GROUP, an npub, names."
   (let ((pubkey (nnnostr--pubkey group)))
-    (unless (file-exists-p (nnnostr--store-file group))
-      (error "No file for group %s in %s; make the group again with G m"
-             group (nnnostr--server-directory)))
-    (let ((entries (nnnostr--store-add group
-                                       (nnnostr--by-author
-                                        (nnnostr-data-req (list (cons 'kinds [1])
-                                                                (cons 'authors (vector pubkey))
-                                                                (cons 'limit nnnostr-fetch-limit))
-                                                          nnnostr-relays nnnostr-outbox)
-                                        1 pubkey))))
-      (nnnostr--fetch-names (mapcar (lambda (entry) (alist-get 'pubkey (cdr entry))) entries))
-      entries)))
+    (nnnostr--by-author
+     (nnnostr-data-req (list (cons 'kinds [1])
+                             (cons 'authors (vector pubkey))
+                             (cons 'limit nnnostr-fetch-limit))
+                       nnnostr-relays nnnostr-outbox)
+     1 pubkey)))
+
+(defun nnnostr--mentions ()
+  "Return the latest kind 1 notes from other people that tag `nnnostr-npub'.
+With `nnnostr-outbox', read them from your read relays (NIP-65).  A
+relay may send notes that do not match, so keep only those that really
+tag you."
+  (unless nnnostr-npub
+    (user-error "Set nnnostr-npub in the server to read mentions"))
+  (let ((pubkey (nnnostr--pubkey nnnostr-npub)))
+    (seq-filter (lambda (event)
+                  (and (equal (alist-get 'kind event) 1)
+                       (not (equal (alist-get 'pubkey event) pubkey))
+                       (member pubkey (nnnostr-data-follows event))))
+                (nnnostr-data-req (list (cons 'kinds [1])
+                                        (cons '\#p (vector pubkey))
+                                        (cons 'limit nnnostr-fetch-limit))
+                                  nnnostr-relays nnnostr-outbox))))
+
+(defun nnnostr--fetch (group)
+  "Fetch the latest notes of GROUP and store the new ones.
+GROUP is an npub, or `nnnostr-mentions-group'.  Also fetch the names of
+the authors that this session does not know.
+Return all stored notes as a list of (NUMBER . EVENT)."
+  (unless (file-exists-p (nnnostr--store-file group))
+    (error "No file for group %s in %s; make the group again with G m"
+           group (nnnostr--server-directory)))
+  (let ((entries (nnnostr--store-add group (if (equal group nnnostr-mentions-group)
+                                               (nnnostr--mentions)
+                                             (nnnostr--notes-by group)))))
+    (nnnostr--fetch-names (mapcar (lambda (entry) (alist-get 'pubkey (cdr entry))) entries))
+    entries))
 
 (defun nnnostr--fetch-names (pubkeys)
   "Fetch the profiles of the PUBKEYS that have no name yet, in one call.
@@ -341,11 +367,13 @@ note, because `gnus-summary-browse-url' reads links from the body only."
   (nnheader-report 'nnnostr "%s" text))
 
 (deffoo nnnostr-request-create-group (group &optional server _args)
-  "Create GROUP on SERVER: check that it is an npub, and make its file."
+  "Create GROUP on SERVER: check that it is an npub, and make its file.
+The mentions group needs no check."
   (nnnostr--change-server server)
   (condition-case err
       (progn
-        (nnnostr--pubkey group)
+        (unless (equal group nnnostr-mentions-group)
+          (nnnostr--pubkey group))
         (nnnostr--make-group-file group)
         t)
     (error (nnheader-report 'nnnostr "%s" (error-message-string err)))))
@@ -374,11 +402,14 @@ Check each npub in `nnnostr-follows', since it comes from user input."
 
 (deffoo nnnostr-request-newgroups (_date &optional server)
   "Make a group for each person you follow, then list all groups on SERVER.
+With `nnnostr-npub', also make the mentions group.
 Gnus keeps only the groups it does not know yet, as for nnml, which
 also answers with its whole list."
   (nnnostr--change-server server)
   (condition-case err
-      (mapc #'nnnostr--make-group-file (nnnostr--followed-npubs))
+      (mapc #'nnnostr--make-group-file
+            (append (and nnnostr-npub (list nnnostr-mentions-group))
+                    (nnnostr--followed-npubs)))
     (error (nnnostr--report (error-message-string err))))
   (nnnostr-request-list server))
 

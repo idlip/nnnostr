@@ -9,8 +9,8 @@
 ;; Live tests read from public relays and never post.  They run only
 ;; with NNNOSTR_TEST_LIVE=1, for example with `just test-live'.
 ;;
-;; test/events.jsonl holds three notes, two profiles and a follow list,
-;; all signed with the public test key 01:
+;; test/events.jsonl holds three notes, two profiles and a follow list
+;; signed with the public test key 01, and one note by test key 02:
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000000 -c 'fixture one' </dev/null
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000100 -c 'fixture two' </dev/null
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000200 -c 'a reply' \
@@ -20,6 +20,9 @@
 ;;     -c '{"name":"testkey","display_name":"Test Key 01"}' </dev/null
 ;;   NOSTR_SECRET_KEY=01 nak event -k 3 --ts 1700000400 -c '' -t 'p=not-a-key' \
 ;;     -p 3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d </dev/null
+;;   NOSTR_SECRET_KEY=02 nak event --ts 1700000500 \
+;;     -c 'hello test key 01, this mentions you' \
+;;     -p 79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798 </dev/null
 
 ;;; Code:
 
@@ -67,7 +70,7 @@ Return the process once the relay listens."
    (let ((events (nnnostr-data-req '((kinds . [1])) (list nnnostr-tests--relay))))
      (should (equal (sort (mapcar (lambda (event) (alist-get 'content event)) events)
                           #'string<)
-                    '("a reply" "fixture one" "fixture two")))
+                    '("a reply" "fixture one" "fixture two" "hello test key 01, this mentions you")))
      (should (member "35589e880e77b5673dea1b7ff57cd71591bcb58d5b50b01b94066ce703c454c2"
                      (mapcar (lambda (event) (alist-get 'id event)) events))))))
 
@@ -526,8 +529,38 @@ variables globally, so give BODY its own copy of both."
        (should (nnnostr-request-newgroups nil))
        (should (equal (sort (split-string (nnnostr-tests--server-text) "\n" t) #'string<)
                       (sort (list (format "%S 0 1 y" nnnostr-tests--fiatjaf-npub)
-                                  (format "%S 0 1 y" nnnostr-tests--npub))
+                                  (format "%S 0 1 y" nnnostr-tests--npub)
+                                  "\"mentions\" 0 1 y")
                             #'string<)))))))
+
+(ert-deftest nnnostr-backend-keeps-only-real-mentions ()
+  "Keep notes by others that tag you, and drop what a relay should not send."
+  (let* ((me "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+         (mention `((kind . 1) (pubkey . ,nnnostr-tests--alice) (tags . (("p" ,me)))))
+         (mine `((kind . 1) (pubkey . ,me) (tags . (("p" ,me)))))
+         (untagged `((kind . 1) (pubkey . ,nnnostr-tests--alice) (tags)))
+         (profile `((kind . 0) (pubkey . ,nnnostr-tests--alice) (tags . (("p" ,me))))))
+    (nnnostr-tests--with-backend '("ws://r")
+      (let ((nnnostr-npub nnnostr-tests--npub))
+        (cl-letf (((symbol-function 'nnnostr-data-decode) (lambda (_) me))
+                  ((symbol-function 'nnnostr-data-req)
+                   (lambda (filter &rest _)
+                     (should (equal (alist-get '\#p filter) (vector me)))
+                     (list mention mine untagged profile))))
+          (should (equal (nnnostr--mentions) (list mention))))))))
+
+(ert-deftest nnnostr-backend-reads-mentions ()
+  "Make a mentions group with nnnostr-npub, and fill it with notes that tag you."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-relay
+   (nnnostr-tests--with-backend (list nnnostr-tests--relay)
+     (let ((nnnostr-npub nnnostr-tests--npub))
+       (should (nnnostr-request-newgroups nil))
+       (should (string-search "\"mentions\" 0 1 y" (nnnostr-tests--server-text)))
+       (should (nnnostr-request-scan nnnostr-mentions-group))
+       (let ((entries (nnnostr--store-read nnnostr-mentions-group)))
+         (should (equal (mapcar (lambda (entry) (alist-get 'content (cdr entry))) entries)
+                        '("hello test key 01, this mentions you"))))))))
 
 (ert-deftest nnnostr-backend-rejects-bad-follows ()
   "Report an entry of `nnnostr-follows' that is not an npub, and still list."
