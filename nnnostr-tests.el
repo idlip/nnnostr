@@ -829,6 +829,101 @@ variables globally, so give BODY its own copy of both."
         (should-error (nnnostr-data-publish (nnnostr-data-note "x") "npub1x" nil t))
         (should (equal (cdr command) '("event" "--outbox")))))))
 
+(defconst nnnostr-tests--follows
+  `((kind . 3) (content . "{\"old\":\"relay data\"}")
+    (tags . (("p" ,nnnostr-tests--alice "wss://alice" "alice")
+             ("t" "kept")
+             ("p" "not-a-key"))))
+  "A follow list with a petname, a foreign tag and a broken p tag.")
+
+(ert-deftest nnnostr-data-follow-list-adds-and-keeps-everything ()
+  "Add one p tag and keep every other tag and the content as they are."
+  (let ((new (nnnostr-data-follow-list nnnostr-tests--follows nnnostr-tests--bob t)))
+    (should (equal (alist-get 'kind new) 3))
+    (should (equal (alist-get 'content new) "{\"old\":\"relay data\"}"))
+    (should (equal (alist-get 'tags new)
+                   (append (alist-get 'tags nnnostr-tests--follows)
+                           (list (list "p" nnnostr-tests--bob)))))))
+
+(ert-deftest nnnostr-data-follow-list-removes-only-one ()
+  "Remove only the p tag of one person."
+  (should (equal (alist-get 'tags (nnnostr-data-follow-list nnnostr-tests--follows
+                                                            nnnostr-tests--alice nil))
+                 '(("t" "kept") ("p" "not-a-key")))))
+
+(ert-deftest nnnostr-data-follow-list-refuses-no-change ()
+  "Refuse to follow twice or to unfollow a stranger, and start a first list."
+  (should-error (nnnostr-data-follow-list nnnostr-tests--follows nnnostr-tests--alice t)
+                :type 'user-error)
+  (should-error (nnnostr-data-follow-list nnnostr-tests--follows nnnostr-tests--bob nil)
+                :type 'user-error)
+  (should (equal (alist-get 'tags (nnnostr-data-follow-list nil nnnostr-tests--bob t))
+                 (list (list "p" nnnostr-tests--bob)))))
+
+(ert-deftest nnnostr-data-reaction-tags-the-note-and-author ()
+  "Make a kind 7 reaction with an e tag for the note and a p tag for its author."
+  (let ((reaction (nnnostr-data-reaction `((id . ,nnnostr-tests--parent)
+                                           (pubkey . ,nnnostr-tests--alice))
+                                         "+" "wss://r")))
+    (should (equal (alist-get 'kind reaction) 7))
+    (should (equal (alist-get 'content reaction) "+"))
+    (should (equal (alist-get 'tags reaction)
+                   `(("e" ,nnnostr-tests--parent "wss://r") ("p" ,nnnostr-tests--alice))))))
+
+(defmacro nnnostr-tests--at-note (event &rest body)
+  "Run BODY as if point were on EVENT in an nnnostr summary buffer."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'nnnostr--summary-event) (lambda () ,event)))
+     ,@body))
+
+(ert-deftest nnnostr-backend-follows-from-the-newest-list ()
+  "Follow someone by publishing the newest list on the relay plus one person."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-relay
+   (nnnostr-tests--with-backend (list nnnostr-tests--relay)
+     (nnnostr-tests--with-secret nnnostr-tests--secret
+       (let* ((nnnostr-npub nnnostr-tests--npub)
+              (key02 "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5")
+              summary)
+         (cl-letf (((symbol-function 'nnnostr--confirm-publish)
+                    (lambda (_event text) (setq summary text) t)))
+           (nnnostr-tests--at-note `((pubkey . ,key02))
+             (nnnostr-follow)))
+         (should (equal summary "Your follow list goes from 1 to 2 people."))
+         (let ((newest (nnnostr-data-latest
+                        (nnnostr-data-req `((kinds . [3]) (authors . [,(nnnostr--pubkey nnnostr-npub)]))
+                                          (list nnnostr-tests--relay)))))
+           (should (equal (alist-get 'tags newest)
+                          `(("p" "not-a-key")
+                            ("p" ,nnnostr-tests--live-pubkey)
+                            ("p" ,key02))))))))))
+
+(ert-deftest nnnostr-backend-asks-before-a-first-follow-list ()
+  "Ask before starting a new follow list, and publish nothing on no."
+  (nnnostr-tests--with-backend '("ws://r")
+    (let ((nnnostr-npub nnnostr-tests--npub))
+      (cl-letf (((symbol-function 'nnnostr--pubkey) (lambda (_) nnnostr-tests--alice))
+                ((symbol-function 'nnnostr-data-req) (lambda (&rest _) nil))
+                ((symbol-function 'yes-or-no-p) (lambda (_) nil))
+                ((symbol-function 'nnnostr--publish) (lambda (&rest _) (error "Must not publish"))))
+        (nnnostr-tests--at-note `((pubkey . ,nnnostr-tests--bob))
+          (should-error (nnnostr-follow) :type 'user-error))))))
+
+(ert-deftest nnnostr-backend-reacts-to-the-note-at-point ()
+  "Publish a like for the note at point."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-relay
+   (nnnostr-tests--with-backend (list nnnostr-tests--relay)
+     (nnnostr-tests--with-secret nnnostr-tests--secret
+       (let ((nnnostr-npub nnnostr-tests--npub)
+             (note (car (nnnostr-tests--fixture-events))))
+         (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t)))
+           (nnnostr-tests--at-note note
+             (nnnostr-react "+")))
+         (let ((reactions (nnnostr-data-req `((kinds . [7]) (\#e . [,(alist-get 'id note)]))
+                                            (list nnnostr-tests--relay))))
+           (should (equal (mapcar (lambda (event) (alist-get 'content event)) reactions) '("+")))))))))
+
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."
   (skip-unless (and (equal (getenv "NNNOSTR_TEST_LIVE") "1")

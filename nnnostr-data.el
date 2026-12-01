@@ -274,6 +274,33 @@ nak fills in the pubkey, id and signature when it signs."
         (cons 'tags (and parent (nnnostr-data-reply-tags parent (or relay ""))))
         (cons 'content content)))
 
+(defun nnnostr-data-follow-list (follows pubkey follow)
+  "Return a new follow list made from the follow list event FOLLOWS.
+Add PUBKEY when FOLLOW is non-nil, and remove it otherwise.  Keep every
+other tag and the content as they are, since a new list replaces the
+old one.  FOLLOWS may be nil for a first list.
+See NIP-02: https://github.com/nostr-protocol/nips/blob/master/02.md"
+  (let* ((tags (alist-get 'tags follows))
+         (followed (member pubkey (nnnostr-data-follows follows)))
+         (others (seq-remove (lambda (tag) (and (equal (car tag) "p") (equal (nth 1 tag) pubkey)))
+                             tags)))
+    (cond ((and follow followed) (user-error "You follow this person already"))
+          ((not (or follow followed)) (user-error "You do not follow this person")))
+    (list (cons 'kind 3)
+          (cons 'created_at (truncate (float-time)))
+          (cons 'tags (if follow (append tags (list (list "p" pubkey))) others))
+          (cons 'content (or (alist-get 'content follows) "")))))
+
+(defun nnnostr-data-reaction (event content relay)
+  "Return an unsigned reaction to EVENT with CONTENT, such as \"+\".
+RELAY is a hint for where EVENT is, or \"\".
+See NIP-25: https://github.com/nostr-protocol/nips/blob/master/25.md"
+  (list (cons 'kind 7)
+        (cons 'created_at (truncate (float-time)))
+        (cons 'tags (list (list "e" (alist-get 'id event) relay)
+                          (list "p" (alist-get 'pubkey event))))
+        (cons 'content content)))
+
 (defun nnnostr-data-hashtags (event)
   "Return the hashtags of EVENT from its \"t\" tags, each once.
 Hashtags are lowercase, on one line, and without commas.

@@ -500,16 +500,27 @@ The last Message-ID in References is the parent.  Find it in GROUP."
       (or (cdr (nnnostr--find-entry parent (nnnostr--store-read group)))
           (user-error "The note %s is not in group %s" parent group)))))
 
-(defun nnnostr--confirm-publish (note)
-  "Show NOTE and the relays it goes to, and ask whether to publish it."
+(defun nnnostr--confirm-publish (event &optional summary)
+  "Show EVENT and the relays it goes to, and ask whether to publish it.
+SUMMARY, if given, is a line shown above the event."
   (with-current-buffer-window "*nnnostr publish*" nil
       (lambda (window answer)
         (quit-window t window)
         answer)
-    (insert (format "Publish this note to %s%s?\n\n" (string-join nnnostr-relays " ")
+    (insert (if summary (concat summary "\n\n") "")
+            (format "Publish this event to %s%s?\n\n" (string-join nnnostr-relays " ")
                     (if nnnostr-outbox ", your write relays and the read relays of tagged people" ""))
-            (nnnostr-data-event-json note) "\n")
+            (nnnostr-data-event-json event) "\n")
     (yes-or-no-p (format "Publish to %d relays? " (length nnnostr-relays)))))
+
+(defun nnnostr--publish (event &optional summary)
+  "Show EVENT and SUMMARY, ask, then sign and publish EVENT.
+Sign with the key of `nnnostr-npub'.  Return the signed event, or nil
+when the answer is no."
+  (unless nnnostr-npub
+    (user-error "Set nnnostr-npub in the server to publish"))
+  (when (nnnostr--confirm-publish event summary)
+    (nnnostr-data-publish event nnnostr-npub nnnostr-relays nnnostr-outbox)))
 
 (deffoo nnnostr-request-post (&optional server)
   "Publish the draft in the current buffer as a note on SERVER.
@@ -517,17 +528,69 @@ A draft with References replies to the last note in it.  Ask first,
 and sign with the key of `nnnostr-npub'.  Return t when published."
   (nnnostr--change-server server)
   (condition-case err
-      (progn
-        (unless nnnostr-npub
-          (user-error "Set nnnostr-npub in the server to post"))
-        (let* ((group (nnnostr--draft-field "Newsgroups"))
-               (note (nnnostr-data-note (nnnostr--draft-body)
-                                        (and group (nnnostr--draft-parent group))
-                                        (car nnnostr-relays))))
-          (if (nnnostr--confirm-publish note)
-              (progn (nnnostr-data-publish note nnnostr-npub nnnostr-relays nnnostr-outbox) t)
-            (nnheader-report 'nnnostr "Not published"))))
+      (let* ((group (nnnostr--draft-field "Newsgroups"))
+             (note (nnnostr-data-note (nnnostr--draft-body)
+                                      (and group (nnnostr--draft-parent group))
+                                      (car nnnostr-relays))))
+        (if (nnnostr--publish note)
+            t
+          (nnheader-report 'nnnostr "Not published")))
     (error (nnnostr--report (error-message-string err)))))
+
+(defun nnnostr--summary-event ()
+  "Return the note at point in an nnnostr summary buffer.
+Make its server the current one, so that its server variables apply."
+  (let ((method (and (derived-mode-p 'gnus-summary-mode)
+                     (gnus-find-method-for-group gnus-newsgroup-name))))
+    (unless (eq (car method) 'nnnostr)
+      (user-error "Use this in the summary buffer of an nnnostr group"))
+    (gnus-check-server method)
+    (nnnostr--change-server (nth 1 method))
+    (let ((id (mail-header-id (gnus-summary-article-header)))
+          (group (gnus-group-real-name gnus-newsgroup-name)))
+      (or (cdr (nnnostr--find-entry id (nnnostr--store-read group)))
+          (user-error "No note %s in %s" id group)))))
+
+(defun nnnostr-react (content)
+  "React to the note at point with CONTENT.  \"+\" is a like.
+With a prefix argument, ask for CONTENT, such as an emoji.
+See NIP-25: https://github.com/nostr-protocol/nips/blob/master/25.md"
+  (interactive (list (if current-prefix-arg (read-string "Reaction: ") "+")))
+  (let ((event (nnnostr--summary-event)))
+    (when (nnnostr--publish (nnnostr-data-reaction event content (or (car nnnostr-relays) "")))
+      (message "Reacted with %s" content))))
+
+(defun nnnostr--change-follow (follow)
+  "Follow the author of the note at point when FOLLOW is non-nil, else unfollow.
+A new follow list replaces the old one, so start from the newest list
+on the relays, show how the count changes, and ask."
+  (let* ((author (alist-get 'pubkey (nnnostr--summary-event)))
+         (me (nnnostr--pubkey (or nnnostr-npub (user-error "Set nnnostr-npub in the server"))))
+         (lists (nnnostr--by-author
+                 (nnnostr-data-req (list (cons 'kinds [3]) (cons 'authors (vector me)))
+                                   nnnostr-relays nnnostr-outbox)
+                 3 me))
+         (current (and lists (nnnostr-data-latest lists))))
+    (unless (or current
+                (yes-or-no-p "No follow list found; start a new one, replacing any list these relays missed? "))
+      (user-error "Follow list not changed"))
+    (let ((new (nnnostr-data-follow-list current author follow)))
+      (when (nnnostr--publish new (format "Your follow list goes from %d to %d people."
+                                          (length (nnnostr-data-follows current))
+                                          (length (nnnostr-data-follows new))))
+        (message "Done.  Press F in the group buffer to update the groups")))))
+
+(defun nnnostr-follow ()
+  "Follow the author of the note at point.
+See NIP-02: https://github.com/nostr-protocol/nips/blob/master/02.md"
+  (interactive)
+  (nnnostr--change-follow t))
+
+(defun nnnostr-unfollow ()
+  "Stop following the author of the note at point.
+See NIP-02: https://github.com/nostr-protocol/nips/blob/master/02.md"
+  (interactive)
+  (nnnostr--change-follow nil))
 
 (deffoo nnnostr-close-group (_group &optional _server)
   "Close the group.  nnnostr keeps no state for an open group."
