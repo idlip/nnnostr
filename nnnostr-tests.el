@@ -84,6 +84,60 @@ Return the process once the relay listens."
                             :type 'user-error)))
     (should (string-search "nnnostr needs it" (error-message-string err)))))
 
+(defconst nnnostr-tests--root (make-string 64 ?a)
+  "A valid event id used as a thread root.")
+
+(defconst nnnostr-tests--parent (make-string 64 ?b)
+  "A valid event id used as a direct parent.")
+
+(defconst nnnostr-tests--other (make-string 64 ?c)
+  "A valid event id used as a mention.")
+
+(defun nnnostr-tests--note (&rest tags)
+  "Return a kind 1 event alist with TAGS."
+  `((kind . 1) (tags . ,tags) (content . "hello")))
+
+(ert-deftest nnnostr-data-thread-ids-not-a-reply ()
+  "Return nil for a note without \"e\" tags."
+  (should-not (nnnostr-data-thread-ids (nnnostr-tests--note)))
+  (should-not (nnnostr-data-thread-ids
+               (nnnostr-tests--note '("p" "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")))))
+
+(ert-deftest nnnostr-data-thread-ids-marked-root ()
+  "Return the root alone for a direct reply to the root."
+  (should (equal (nnnostr-data-thread-ids
+                  (nnnostr-tests--note `("e" ,nnnostr-tests--root "" "root")))
+                 (list nnnostr-tests--root))))
+
+(ert-deftest nnnostr-data-thread-ids-marked-root-and-reply ()
+  "Return root then parent, whatever the tag order."
+  (should (equal (nnnostr-data-thread-ids
+                  (nnnostr-tests--note `("e" ,nnnostr-tests--parent "" "reply")
+                                       `("e" ,nnnostr-tests--other)
+                                       `("e" ,nnnostr-tests--root "" "root")))
+                 (list nnnostr-tests--root nnnostr-tests--parent))))
+
+(ert-deftest nnnostr-data-thread-ids-unknown-marker-is-not-a-reply ()
+  "Never read a tag with an unknown marker as a positional reply."
+  (should-not (nnnostr-data-thread-ids
+               (nnnostr-tests--note `("e" ,nnnostr-tests--other "" "mention")))))
+
+(ert-deftest nnnostr-data-thread-ids-positional ()
+  "Read old unmarked tags by position: first is root, last is reply."
+  (should (equal (nnnostr-data-thread-ids
+                  (nnnostr-tests--note `("e" ,nnnostr-tests--parent)))
+                 (list nnnostr-tests--parent)))
+  (should (equal (nnnostr-data-thread-ids
+                  (nnnostr-tests--note `("e" ,nnnostr-tests--root)
+                                       `("e" ,nnnostr-tests--other)
+                                       `("e" ,nnnostr-tests--parent)))
+                 (list nnnostr-tests--root nnnostr-tests--parent))))
+
+(ert-deftest nnnostr-data-thread-ids-drops-bad-ids ()
+  "Drop ids that are not 64 lowercase hex characters."
+  (should-not (nnnostr-data-thread-ids
+               (nnnostr-tests--note '("e" "abc> <evil@x" "" "root")))))
+
 (provide 'nnnostr-tests)
 
 ;;; nnnostr-tests.el ends here

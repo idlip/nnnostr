@@ -86,6 +86,40 @@ See NIP-01: https://github.com/nostr-protocol/nips/blob/master/01.md"
             (nnnostr-data--parse-lines)))
       (delete-file error-file))))
 
+(defun nnnostr-data--event-id-p (object)
+  "Return non-nil if OBJECT is an event id: 64 lowercase hex characters."
+  (and (stringp object)
+       (string-match-p (rx string-start (= 64 (any "0-9a-f")) string-end) object)))
+
+(defun nnnostr-data--marked-p (tag)
+  "Return non-nil if the \"e\" TAG has a marker."
+  (let ((marker (nth 3 tag)))
+    (and (stringp marker) (not (string-empty-p marker)))))
+
+(defun nnnostr-data--marked-id (e-tags marker)
+  "Return the id of the first tag in E-TAGS with MARKER."
+  (nth 1 (seq-find (lambda (tag) (equal (nth 3 tag) marker)) e-tags)))
+
+(defun nnnostr-data--thread-tag-ids (e-tags)
+  "Return the root and reply ids of E-TAGS, root first.
+Use only marked tags if any tag has a marker.  Otherwise use the
+deprecated positional rule: one tag is the reply; with more, the
+first is the root and the last is the reply."
+  (if (seq-some #'nnnostr-data--marked-p e-tags)
+      (list (nnnostr-data--marked-id e-tags "root")
+            (nnnostr-data--marked-id e-tags "reply"))
+    (list (nth 1 (car e-tags))
+          (nth 1 (car (last e-tags))))))
+
+(defun nnnostr-data-thread-ids (event)
+  "Return the ids of the notes that EVENT replies to, root first.
+Return nil when EVENT is not a reply.  Drop ids that are not valid.
+See NIP-10: https://github.com/nostr-protocol/nips/blob/master/10.md"
+  (let ((e-tags (seq-filter (lambda (tag) (equal (car tag) "e"))
+                            (alist-get 'tags event))))
+    (delete-dups (seq-filter #'nnnostr-data--event-id-p
+                             (nnnostr-data--thread-tag-ids e-tags)))))
+
 (provide 'nnnostr-data)
 
 ;;; nnnostr-data.el ends here
