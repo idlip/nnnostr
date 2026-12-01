@@ -145,6 +145,23 @@ See NIP-19: https://github.com/nostr-protocol/nips/blob/master/19.md"
                               (and relay (list "--relay" relay))
                               (list id)))))
 
+(defun nnnostr-data-follows (event)
+  "Return the public keys in hex that the kind 3 follow list EVENT holds.
+Drop \"p\" tags that do not hold a valid key.
+See NIP-02: https://github.com/nostr-protocol/nips/blob/master/02.md"
+  (delete-dups
+   (seq-filter #'nnnostr-data-hex-id-p
+               (mapcar (lambda (tag) (and (equal (car tag) "p") (nth 1 tag)))
+                       (alist-get 'tags event)))))
+
+(defun nnnostr-data-npubs (pubkeys)
+  "Return the npub of each of PUBKEYS, in hex, in order.
+Use one nak call, which reads the keys on stdin."
+  (when pubkeys
+    (split-string (nnnostr-data--run-nak (concat (string-join pubkeys "\n") "\n")
+                                         "encode" "npub")
+                  "\n" t)))
+
 (defun nnnostr-data-hashtags (event)
   "Return the hashtags of EVENT from its \"t\" tags, each once.
 Hashtags are lowercase, on one line, and without commas.

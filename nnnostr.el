@@ -53,6 +53,15 @@ The default is the relays that nak itself falls back to.")
 (defvoo nnnostr-fetch-limit 100
   "Most notes to fetch for a group each time Gnus checks it.")
 
+(defvoo nnnostr-npub nil
+  "Your npub, or nil.
+nnnostr reads your follow list (kind 3) and makes a group for each
+person in it.  See NIP-02:
+https://github.com/nostr-protocol/nips/blob/master/02.md")
+
+(defvoo nnnostr-follows nil
+  "More npubs to make groups for, beyond your follow list.")
+
 (defvoo nnnostr-status-string ""
   "Last message from nnnostr.")
 
@@ -288,13 +297,43 @@ offers these too."
   "Create GROUP on SERVER: check that it is an npub, and make its file."
   (nnnostr--change-server server)
   (condition-case err
-      (let ((file (nnnostr--store-file group)))
+      (progn
         (nnnostr--pubkey group)
-        (make-directory (file-name-directory file) t)
-        (unless (file-exists-p file)
-          (write-region "" nil file nil 'silent))
+        (nnnostr--make-group-file group)
         t)
     (error (nnheader-report 'nnnostr "%s" (error-message-string err)))))
+
+(defun nnnostr--make-group-file (group)
+  "Make the empty file of GROUP, unless it exists."
+  (let ((file (nnnostr--store-file group)))
+    (make-directory (file-name-directory file) t)
+    (unless (file-exists-p file)
+      (write-region "" nil file nil 'silent))))
+
+(defun nnnostr--fetch-follows (pubkey)
+  "Return the npubs in the newest follow list of PUBKEY, from the relays."
+  (let ((lists (nnnostr--by-author
+                (nnnostr-data-req (list (cons 'kinds [3]) (cons 'authors (vector pubkey)))
+                                  nnnostr-relays)
+                3 pubkey)))
+    (and lists (nnnostr-data-npubs (nnnostr-data-follows (nnnostr-data-latest lists))))))
+
+(defun nnnostr--followed-npubs ()
+  "Return the npubs to make groups for: your follow list, then `nnnostr-follows'.
+Check each npub in `nnnostr-follows', since it comes from user input."
+  (mapc #'nnnostr--pubkey nnnostr-follows)
+  (delete-dups (append (and nnnostr-npub (nnnostr--fetch-follows (nnnostr--pubkey nnnostr-npub)))
+                       (copy-sequence nnnostr-follows))))
+
+(deffoo nnnostr-request-newgroups (_date &optional server)
+  "Make a group for each person you follow, then list all groups on SERVER.
+Gnus keeps only the groups it does not know yet, as for nnml, which
+also answers with its whole list."
+  (nnnostr--change-server server)
+  (condition-case err
+      (mapc #'nnnostr--make-group-file (nnnostr--followed-npubs))
+    (error (nnnostr--report (error-message-string err))))
+  (nnnostr-request-list server))
 
 (deffoo nnnostr-request-scan (&optional group server)
   "Fetch new notes for GROUP on SERVER, or for all groups if GROUP is nil.

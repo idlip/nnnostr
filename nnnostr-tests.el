@@ -9,8 +9,8 @@
 ;; Live tests read from public relays and never post.  They run only
 ;; with NNNOSTR_TEST_LIVE=1, for example with `just test-live'.
 ;;
-;; test/events.jsonl holds three notes and two profiles signed with the
-;; public test key 01:
+;; test/events.jsonl holds three notes, two profiles and a follow list,
+;; all signed with the public test key 01:
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000000 -c 'fixture one' </dev/null
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000100 -c 'fixture two' </dev/null
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000200 -c 'a reply' \
@@ -18,6 +18,8 @@
 ;;   NOSTR_SECRET_KEY=01 nak event -k 0 --ts 1700000050 -c '{"name":"old name"}' </dev/null
 ;;   NOSTR_SECRET_KEY=01 nak event -k 0 --ts 1700000300 \
 ;;     -c '{"name":"testkey","display_name":"Test Key 01"}' </dev/null
+;;   NOSTR_SECRET_KEY=01 nak event -k 3 --ts 1700000400 -c '' -t 'p=not-a-key' \
+;;     -p 3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d </dev/null
 
 ;;; Code:
 
@@ -241,6 +243,8 @@ variables globally, so give BODY its own copy of both."
           (nnnostr-fetch-limit nnnostr-fetch-limit)
           (nnnostr-status-string nnnostr-status-string)
           (nnnostr--names (make-hash-table :test #'equal))
+          (nnnostr-npub nil)
+          (nnnostr-follows nil)
           (nntp-server-buffer (generate-new-buffer " *nnnostr-test-server*")))
       (unwind-protect (progn ,@body)
         (kill-buffer nntp-server-buffer)))))
@@ -453,6 +457,48 @@ variables globally, so give BODY its own copy of both."
           (should (equal (gnus-collect-urls)
                          '("https://njump.me/nevent1abc" "https://njump.me/npub1abc"))))
       (kill-buffer))))
+
+(defconst nnnostr-tests--fiatjaf-npub
+  "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6"
+  "The npub that the fixture follow list follows.")
+
+(ert-deftest nnnostr-data-follows-reads-p-tags ()
+  "Return each valid p tag key once, and drop others."
+  (should (equal (nnnostr-data-follows
+                  `((tags . (("p" "not-a-key") ("p" ,nnnostr-tests--live-pubkey)
+                             ("e" ,nnnostr-tests--root) ("p" ,nnnostr-tests--live-pubkey)))))
+                 (list nnnostr-tests--live-pubkey))))
+
+(ert-deftest nnnostr-data-npubs-in-one-call ()
+  "Turn several keys into npubs, in order."
+  (skip-unless (executable-find "nak"))
+  (should (equal (nnnostr-data-npubs
+                  (list nnnostr-tests--live-pubkey
+                        "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"))
+                 (list nnnostr-tests--fiatjaf-npub nnnostr-tests--npub)))
+  (should-not (nnnostr-data-npubs nil)))
+
+(ert-deftest nnnostr-backend-makes-groups-for-follows ()
+  "Make a group for each person in the follow list and in `nnnostr-follows'."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-relay
+   (nnnostr-tests--with-backend (list nnnostr-tests--relay)
+     (let ((nnnostr-npub nnnostr-tests--npub)
+           (nnnostr-follows (list nnnostr-tests--npub)))
+       (should (nnnostr-request-newgroups nil))
+       (should (equal (sort (split-string (nnnostr-tests--server-text) "\n" t) #'string<)
+                      (sort (list (format "%S 0 1 y" nnnostr-tests--fiatjaf-npub)
+                                  (format "%S 0 1 y" nnnostr-tests--npub))
+                            #'string<)))))))
+
+(ert-deftest nnnostr-backend-rejects-bad-follows ()
+  "Report an entry of `nnnostr-follows' that is not an npub, and still list."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-backend nil
+    (let ((nnnostr-follows '("not-an-npub")))
+      (should (nnnostr-request-newgroups nil))
+      (should (string-search "decode" nnnostr-status-string))
+      (should (equal (nnnostr-tests--server-text) "")))))
 
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."
