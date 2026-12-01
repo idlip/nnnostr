@@ -83,9 +83,9 @@ Return the process once the relay listens."
   (let ((process-environment (cons "NOSTR_SECRET_KEY=secret" process-environment))
         (seen 'not-called))
     (cl-letf (((symbol-function 'executable-find) (lambda (_) "/bin/nak"))
-              ((symbol-function 'call-process-region)
-               (lambda (&rest _) (setq seen (getenv "NOSTR_SECRET_KEY")) 0)))
-      (nnnostr-data-req '((kinds . [1])) (list nnnostr-tests--relay)))
+              ((symbol-function 'make-process)
+               (lambda (&rest _) (setq seen (getenv "NOSTR_SECRET_KEY")) (error "Stop here"))))
+      (should-error (nnnostr-data-req '((kinds . [1])) (list nnnostr-tests--relay))))
     (should-not seen)))
 
 (ert-deftest nnnostr-data-req-requires-nak ()
@@ -644,10 +644,10 @@ variables globally, so give BODY its own copy of both."
         (should-not (string-search "topsecret123" message))))))
 
 (ert-deftest nnnostr-data-publish-stops-after-the-timeout ()
-  "Stop nak when it takes longer than `nnnostr-sign-timeout'."
+  "Stop nak when it takes longer than `nnnostr-nak-timeout'."
   (skip-unless (executable-find "nak"))
   (nnnostr-tests--with-secret nnnostr-tests--secret
-    (let ((nnnostr-sign-timeout 1)
+    (let ((nnnostr-nak-timeout 1)
           (npub nnnostr-tests--npub)
           (start (float-time)))
       (cl-letf (((symbol-function 'nnnostr-data-decode) (lambda (_) "79be")))
@@ -657,6 +657,16 @@ variables globally, so give BODY its own copy of both."
                                   (should-error (nnnostr-data-publish (nnnostr-data-note "x") npub
                                                                       '("ws://r")))))))
         (should (< (- (float-time) start) 5))))))
+
+(ert-deftest nnnostr-data-req-stops-after-the-timeout ()
+  "Stop a read that hangs, so Emacs never freezes on a silent relay."
+  (let ((nnnostr-nak-timeout 1)
+        (start (float-time)))
+    (nnnostr-tests--with-fake-nak "sleep 10"
+      (should (string-search "more than 1 seconds"
+                             (error-message-string
+                              (should-error (nnnostr-data-req '((kinds . [1])) '("ws://r")))))))
+    (should (< (- (float-time) start) 5))))
 
 (ert-deftest nnnostr-data-publish-checks-the-signer ()
   "Fail when the event comes back signed by another key."
@@ -740,7 +750,7 @@ variables globally, so give BODY its own copy of both."
   "Pass --outbox to nak req only when asked."
   (let (calls)
     (cl-letf (((symbol-function 'nnnostr-data--run-nak)
-               (lambda (_input &rest arguments) (push arguments calls) "")))
+               (lambda (_input arguments &optional _secret) (push arguments calls) "")))
       (nnnostr-data-req '((kinds . [1])) '("ws://r") t)
       (nnnostr-data-req '((kinds . [1])) '("ws://r")))
     (should (equal calls '(("req" "ws://r") ("req" "--outbox" "ws://r"))))))

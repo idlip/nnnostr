@@ -54,9 +54,10 @@ See NIP-21: https://github.com/nostr-protocol/nips/blob/master/21.md"
                 :value-type (string :tag "URL template"))
   :package-version '(nnnostr . "0.1"))
 
-(defcustom nnnostr-sign-timeout 60
-  "Seconds to wait for nak to sign and publish a note.
-A bunker may need time while you approve the note on another device."
+(defcustom nnnostr-nak-timeout 60
+  "Seconds to wait for one nak command before it is stopped.
+Reads end in about a second.  Signing with a bunker may need time
+while you approve the note on another device."
   :type 'natnum
   :package-version '(nnnostr . "0.1"))
 
@@ -65,12 +66,6 @@ A bunker may need time while you approve the note on another device."
   (or (executable-find nnnostr-nak-program)
       (user-error "The nak program `%s' is not found, and nnnostr needs it to work; install nak or set `nnnostr-nak-program'"
                   nnnostr-nak-program)))
-
-(defun nnnostr-data--file-text (file)
-  "Return the text of FILE, without surrounding whitespace."
-  (with-temp-buffer
-    (insert-file-contents file)
-    (string-trim (buffer-string))))
 
 (defun nnnostr-data-parse-lines ()
   "Parse each line of the current buffer as one JSON event.
@@ -83,25 +78,50 @@ Return the events as a list of alists, in buffer order."
       (skip-chars-forward " \t\r\n"))
     (nreverse events)))
 
-(defun nnnostr-data--run-nak (input &rest arguments)
-  "Run nak with ARGUMENTS and the string INPUT on stdin.
-Return what nak prints on stdout.  nak runs without NOSTR_SECRET_KEY,
-so it never sees a key.  Signal an error with nak's own message when
-it exits with a failure."
-  (let ((program (nnnostr-data--program))
-        (error-file (make-temp-file "nnnostr-nak-"))
-        (process-environment (cons "NOSTR_SECRET_KEY" process-environment))
-        (coding-system-for-read 'utf-8-unix)
-        (coding-system-for-write 'utf-8-unix))
+(defun nnnostr-data--wait (process stderr seconds)
+  "Wait until PROCESS and its STDERR pipe end, for at most SECONDS.
+Stop PROCESS and signal an error when the time runs out."
+  (let ((deadline (+ (float-time) seconds)))
+    (while (and (or (process-live-p process) (process-live-p stderr))
+                (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (when (process-live-p process)
+      (delete-process process)
+      (error "The nak command took more than %s seconds and was stopped" seconds))))
+
+(defun nnnostr-data--run-nak (input arguments &optional secret)
+  "Run nak with ARGUMENTS and the string INPUT on stdin, and return its stdout.
+SECRET, a key or bunker URL, goes to nak only as NOSTR_SECRET_KEY.
+Without SECRET, nak runs with no key at all.  Stop nak after
+`nnnostr-nak-timeout' seconds.  When nak fails, signal an error with
+its own message, with SECRET replaced by [secret]."
+  (let* ((output (generate-new-buffer " *nnnostr-nak-output*"))
+         (errors (generate-new-buffer " *nnnostr-nak-errors*"))
+         (stderr (make-pipe-process :name "nnnostr-nak-errors" :buffer errors
+                                    :noquery t :sentinel #'ignore))
+         (process-environment (cons (if secret
+                                        (concat "NOSTR_SECRET_KEY=" secret)
+                                      "NOSTR_SECRET_KEY")
+                                    process-environment))
+         (process (make-process :name "nnnostr-nak" :buffer output :stderr stderr
+                                :command (cons (nnnostr-data--program) arguments)
+                                :connection-type 'pipe :coding 'utf-8-unix
+                                :noquery t :sentinel #'ignore)))
     (unwind-protect
-        (with-temp-buffer
-          (let ((status (apply #'call-process-region input nil program nil
-                               (list t error-file) nil arguments)))
-            (unless (eq status 0)
+        (progn
+          (process-send-string process input)
+          (process-send-eof process)
+          (nnnostr-data--wait process stderr nnnostr-nak-timeout)
+          (unless (eq (process-exit-status process) 0)
+            (let ((message (with-current-buffer errors (string-trim (buffer-string)))))
               (error "The nak %s command failed with exit status %s: %s"
-                     (car arguments) status (nnnostr-data--file-text error-file)))
-            (buffer-string)))
-      (delete-file error-file))))
+                     (car arguments) (process-exit-status process)
+                     (if secret (string-replace secret "[secret]" message) message))))
+          (with-current-buffer output (buffer-string)))
+      (delete-process process)
+      (delete-process stderr)
+      (kill-buffer output)
+      (kill-buffer errors))))
 
 (defun nnnostr-data-req (filter relays &optional outbox)
   "Return the events that match FILTER on RELAYS.
@@ -112,15 +132,15 @@ RELAYS is a list of relay URLs.  Each event is an alist.
 Signal an error when nak fails.  Reading needs no key.
 See NIP-01: https://github.com/nostr-protocol/nips/blob/master/01.md"
   (with-temp-buffer
-    (insert (apply #'nnnostr-data--run-nak (json-serialize filter) "req"
-                  (append (and outbox (list "--outbox")) relays)))
+    (insert (nnnostr-data--run-nak (json-serialize filter)
+                                   (append (list "req") (and outbox (list "--outbox")) relays)))
     (nnnostr-data-parse-lines)))
 
 (defun nnnostr-data-decode (code)
   "Return the value that the NIP-19 CODE holds, as nak decode prints it.
 For an npub, this is the public key in hex.
 See NIP-19: https://github.com/nostr-protocol/nips/blob/master/19.md"
-  (string-trim (nnnostr-data--run-nak "" "decode" code)))
+  (string-trim (nnnostr-data--run-nak "" (list "decode" code))))
 
 (defun nnnostr-data--code-kind (code)
   "Return the event kind that the NIP-19 CODE holds, or nil.
@@ -162,7 +182,7 @@ See NIP-19: https://github.com/nostr-protocol/nips/blob/master/19.md"
                    (mapconcat (lambda (pointer)
                                 (concat (nnnostr-data--pointer-json pointer relay) "\n"))
                               pointers "")
-                   "encode")
+                   (list "encode"))
                   "\n" t)))
       (unless (= (length codes) (length pointers))
         (error "The nak encode command returned %d codes for %d events"
@@ -184,7 +204,7 @@ See NIP-02: https://github.com/nostr-protocol/nips/blob/master/02.md"
 Use one nak call, which reads the keys on stdin."
   (when pubkeys
     (split-string (nnnostr-data--run-nak (concat (string-join pubkeys "\n") "\n")
-                                         "encode" "npub")
+                                         (list "encode" "npub"))
                   "\n" t)))
 
 (defun nnnostr-data-reply-tags (parent relay)
@@ -225,56 +245,25 @@ Turn off the auth-source cache, so the secret does not stay in memory."
     (nnnostr-data--check-secret secret)
     secret))
 
-(defun nnnostr-data--wait (process stderr seconds)
-  "Wait until PROCESS and its STDERR pipe end, for at most SECONDS.
-Stop PROCESS and signal an error when the time runs out."
-  (let ((deadline (+ (float-time) seconds)))
-    (while (and (or (process-live-p process) (process-live-p stderr))
-                (< (float-time) deadline))
-      (accept-process-output nil 0.05))
-    (when (process-live-p process)
-      (delete-process process)
-      (error "The nak event command took more than %s seconds and was stopped" seconds))))
-
 (defun nnnostr-data-publish (event npub relays &optional outbox)
   "Sign EVENT with the key of NPUB, publish it to RELAYS, and return it signed.
 With OUTBOX, also publish to your write relays and to the read relays
 of each person in a p tag (NIP-65).
 The key comes from auth-source now, and goes to nak only through
-NOSTR_SECRET_KEY.  Error messages never show the key.  Wait at most
-`nnnostr-sign-timeout' seconds."
+NOSTR_SECRET_KEY.  Error messages never show the key."
   (unless (or relays outbox)
     (user-error "No relays to publish to"))
   (let* ((secret (nnnostr-data--secret npub))
          (pubkey (nnnostr-data-decode npub))
-         (output (generate-new-buffer " *nnnostr-nak-output*"))
-         (errors (generate-new-buffer " *nnnostr-nak-errors*"))
-         (stderr (make-pipe-process :name "nnnostr-nak-errors" :buffer errors
-                                    :noquery t :sentinel #'ignore))
-         (process-environment (cons (concat "NOSTR_SECRET_KEY=" secret) process-environment))
-         (process (make-process :name "nnnostr-nak" :buffer output :stderr stderr
-                                :command (append (list (nnnostr-data--program) "event")
-                                                 (and outbox (list "--outbox")) relays)
-                                :connection-type 'pipe :coding 'utf-8-unix
-                                :noquery t :sentinel #'ignore)))
-    (unwind-protect
-        (progn
-          (process-send-string process (concat (nnnostr-data-event-json event) "\n"))
-          (process-send-eof process)
-          (nnnostr-data--wait process stderr nnnostr-sign-timeout)
-          (unless (eq (process-exit-status process) 0)
-            (error "The nak event command failed with exit status %s: %s"
-                   (process-exit-status process)
-                   (string-replace secret "[secret]"
-                                   (with-current-buffer errors (string-trim (buffer-string))))))
-          (let ((signed (car (with-current-buffer output (nnnostr-data-parse-lines)))))
-            (unless (equal (alist-get 'pubkey signed) pubkey)
-              (error "The nak event command did not sign with the key of %s" npub))
-            signed))
-      (delete-process process)
-      (delete-process stderr)
-      (kill-buffer output)
-      (kill-buffer errors))))
+         (signed (with-temp-buffer
+                   (insert (nnnostr-data--run-nak
+                            (concat (nnnostr-data-event-json event) "\n")
+                            (append (list "event") (and outbox (list "--outbox")) relays)
+                            secret))
+                   (car (nnnostr-data-parse-lines)))))
+    (unless (equal (alist-get 'pubkey signed) pubkey)
+      (error "The nak event command did not sign with the key of %s" npub))
+    signed))
 
 (defun nnnostr-data-note (content &optional parent relay)
   "Return an unsigned kind 1 note with CONTENT, as an event alist.
