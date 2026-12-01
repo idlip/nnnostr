@@ -1,0 +1,89 @@
+;;; nnnostr-tests.el --- Tests for nnnostr -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; Run with `just test'.  Tests that need a relay start their own
+;; `nak serve' on port 10548 with test/events.jsonl, and skip when nak
+;; is missing.  They never touch a public relay.
+;;
+;; test/events.jsonl holds two notes signed with the public test key 01:
+;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000000 -c 'fixture one' </dev/null
+;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000100 -c 'fixture two' </dev/null
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'nnnostr-data)
+
+(defconst nnnostr-tests--directory
+  (file-name-directory (or load-file-name buffer-file-name))
+  "Directory of this file.")
+
+(defconst nnnostr-tests--relay "ws://localhost:10548"
+  "URL of the test relay.")
+
+(defun nnnostr-tests--start-relay ()
+  "Start nak serve on port 10548 with the fixture events.
+Return the process once the relay listens."
+  (let ((process (make-process
+                  :name "nnnostr-test-relay"
+                  :buffer (generate-new-buffer " *nnnostr-test-relay*")
+                  :command (list "nak" "serve" "--port" "10548" "--events"
+                                 (expand-file-name "test/events.jsonl"
+                                                   nnnostr-tests--directory))
+                  :connection-type 'pipe)))
+    (with-timeout (10 (delete-process process)
+                      (error "The test relay did not start"))
+      (while (not (with-current-buffer (process-buffer process)
+                    (string-search "relay running" (buffer-string))))
+        (accept-process-output process 0.1)))
+    process))
+
+(defmacro nnnostr-tests--with-relay (&rest body)
+  "Run BODY while the test relay runs."
+  (let ((process (make-symbol "process")))
+    `(let ((,process (nnnostr-tests--start-relay)))
+       (unwind-protect (progn ,@body)
+         (delete-process ,process)
+         (kill-buffer (process-buffer ,process))))))
+
+(ert-deftest nnnostr-data-req-returns-events ()
+  "Return every stored event that matches, parsed into alists."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-relay
+   (let ((events (nnnostr-data-req '((kinds . [1])) (list nnnostr-tests--relay))))
+     (should (equal (sort (mapcar (lambda (event) (alist-get 'content event)) events)
+                          #'string<)
+                    '("fixture one" "fixture two")))
+     (should (member "35589e880e77b5673dea1b7ff57cd71591bcb58d5b50b01b94066ce703c454c2"
+                     (mapcar (lambda (event) (alist-get 'id event)) events))))))
+
+(ert-deftest nnnostr-data-req-signals-when-relay-is-down ()
+  "Signal an error with nak's own message when no relay answers."
+  (skip-unless (executable-find "nak"))
+  (let ((err (should-error (nnnostr-data-req '((kinds . [1]))
+                                             '("ws://localhost:10549")))))
+    (should (string-search "failed to connect" (error-message-string err)))))
+
+(ert-deftest nnnostr-data-req-runs-nak-without-key ()
+  "Never pass the user's NOSTR_SECRET_KEY to a read."
+  (let ((process-environment (cons "NOSTR_SECRET_KEY=secret" process-environment))
+        (seen 'not-called))
+    (cl-letf (((symbol-function 'executable-find) (lambda (_) "/bin/nak"))
+              ((symbol-function 'call-process-region)
+               (lambda (&rest _) (setq seen (getenv "NOSTR_SECRET_KEY")) 0)))
+      (nnnostr-data-req '((kinds . [1])) (list nnnostr-tests--relay)))
+    (should-not seen)))
+
+(ert-deftest nnnostr-data-req-requires-nak ()
+  "Signal a `user-error' that says nak is needed when it is missing."
+  (let* ((nnnostr-nak-program "nnnostr-no-such-program")
+         (err (should-error (nnnostr-data-req '((kinds . [1]))
+                                              (list nnnostr-tests--relay))
+                            :type 'user-error)))
+    (should (string-search "nnnostr needs it" (error-message-string err)))))
+
+(provide 'nnnostr-tests)
+
+;;; nnnostr-tests.el ends here
