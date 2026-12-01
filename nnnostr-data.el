@@ -41,7 +41,7 @@ See https://github.com/fiatjaf/nak."
   :type 'string
   :package-version '(nnnostr . "0.1"))
 
-(defun nnnostr-data--nak ()
+(defun nnnostr-data--program ()
   "Return the full path of nak, or signal a `user-error'."
   (or (executable-find nnnostr-nak-program)
       (user-error "The nak program `%s' is not found, and nnnostr needs it to work; install nak or set `nnnostr-nak-program'"
@@ -64,27 +64,42 @@ Return the events as a list of alists, in buffer order."
       (skip-chars-forward " \t\r\n"))
     (nreverse events)))
 
+(defun nnnostr-data--run-nak (input &rest arguments)
+  "Run nak with ARGUMENTS and the string INPUT on stdin.
+Return what nak prints on stdout.  nak runs without NOSTR_SECRET_KEY,
+so it never sees a key.  Signal an error with nak's own message when
+it exits with a failure."
+  (let ((program (nnnostr-data--program))
+        (error-file (make-temp-file "nnnostr-nak-"))
+        (process-environment (cons "NOSTR_SECRET_KEY" process-environment))
+        (coding-system-for-read 'utf-8-unix)
+        (coding-system-for-write 'utf-8-unix))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((status (apply #'call-process-region input nil program nil
+                               (list t error-file) nil arguments)))
+            (unless (eq status 0)
+              (error "The nak %s command failed with exit status %s: %s"
+                     (car arguments) status (nnnostr-data--file-text error-file)))
+            (buffer-string)))
+      (delete-file error-file))))
+
 (defun nnnostr-data-req (filter relays)
   "Return the events that match FILTER on RELAYS.
 FILTER is a NIP-01 filter as an alist, for example
   ((kinds . [1]) (authors . [\"<hex public key>\"])).
 RELAYS is a list of relay URLs.  Each event is an alist.
-Signal an error when nak fails.  Reading needs no key, so nak runs
-without NOSTR_SECRET_KEY.
+Signal an error when nak fails.  Reading needs no key.
 See NIP-01: https://github.com/nostr-protocol/nips/blob/master/01.md"
-  (let ((program (nnnostr-data--nak))
-        (error-file (make-temp-file "nnnostr-nak-"))
-        (process-environment (cons "NOSTR_SECRET_KEY" process-environment)))
-    (unwind-protect
-        (with-temp-buffer
-          (let ((status (apply #'call-process-region (json-serialize filter) nil
-                               program nil (list t error-file) nil
-                               "req" relays)))
-            (unless (eq status 0)
-              (error "The nak req command failed with exit status %s: %s"
-                     status (nnnostr-data--file-text error-file)))
-            (nnnostr-data-parse-lines)))
-      (delete-file error-file))))
+  (with-temp-buffer
+    (insert (apply #'nnnostr-data--run-nak (json-serialize filter) "req" relays))
+    (nnnostr-data-parse-lines)))
+
+(defun nnnostr-data-decode (code)
+  "Return the value that the NIP-19 CODE holds, as nak decode prints it.
+For an npub, this is the public key in hex.
+See NIP-19: https://github.com/nostr-protocol/nips/blob/master/19.md"
+  (string-trim (nnnostr-data--run-nak "" "decode" code)))
 
 (defun nnnostr-data-event-json (event)
   "Return EVENT as a one-line JSON string.
@@ -94,8 +109,9 @@ tags into vectors first."
   (let ((tags (vconcat (mapcar #'vconcat (alist-get 'tags event)))))
     (json-serialize (cons (cons 'tags tags) (assq-delete-all 'tags (copy-alist event))))))
 
-(defun nnnostr-data--event-id-p (object)
-  "Return non-nil if OBJECT is an event id: 64 lowercase hex characters."
+(defun nnnostr-data-hex-id-p (object)
+  "Return non-nil if OBJECT is an event id or public key in hex.
+That is 64 lowercase hex characters."
   (and (stringp object)
        (string-match-p (rx string-start (= 64 (in "0-9a-f")) string-end) object)))
 
@@ -125,7 +141,7 @@ Return nil when EVENT is not a reply.  Drop ids that are not valid.
 See NIP-10: https://github.com/nostr-protocol/nips/blob/master/10.md"
   (let ((e-tags (seq-filter (lambda (tag) (equal (car tag) "e"))
                             (alist-get 'tags event))))
-    (delete-dups (seq-filter #'nnnostr-data--event-id-p
+    (delete-dups (seq-filter #'nnnostr-data-hex-id-p
                              (nnnostr-data--thread-tag-ids e-tags)))))
 
 (provide 'nnnostr-data)

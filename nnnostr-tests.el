@@ -9,9 +9,11 @@
 ;; Live tests read from public relays and never post.  They run only
 ;; with NNNOSTR_TEST_LIVE=1, for example with `just test-live'.
 ;;
-;; test/events.jsonl holds two notes signed with the public test key 01:
+;; test/events.jsonl holds three notes signed with the public test key 01:
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000000 -c 'fixture one' </dev/null
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000100 -c 'fixture two' </dev/null
+;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000200 -c 'a reply' \
+;;     -t 'e=35589e880e77b5673dea1b7ff57cd71591bcb58d5b50b01b94066ce703c454c2;;root' </dev/null
 
 ;;; Code:
 
@@ -59,7 +61,7 @@ Return the process once the relay listens."
    (let ((events (nnnostr-data-req '((kinds . [1])) (list nnnostr-tests--relay))))
      (should (equal (sort (mapcar (lambda (event) (alist-get 'content event)) events)
                           #'string<)
-                    '("fixture one" "fixture two")))
+                    '("a reply" "fixture one" "fixture two")))
      (should (member "35589e880e77b5673dea1b7ff57cd71591bcb58d5b50b01b94066ce703c454c2"
                      (mapcar (lambda (event) (alist-get 'id event)) events))))))
 
@@ -105,7 +107,7 @@ Return the process once the relay listens."
                                   nnnostr-tests--live-relays)))
     (should events)
     (dolist (event events)
-      (should (nnnostr-data--event-id-p (alist-get 'id event)))
+      (should (nnnostr-data-hex-id-p (alist-get 'id event)))
       (should (equal (alist-get 'kind event) 1))
       (should (equal (alist-get 'pubkey event) nnnostr-tests--live-pubkey)))))
 
@@ -217,6 +219,89 @@ Return the process once the relay listens."
    (nnnostr--store-add "g" (list (nnnostr-tests--event ?1 100)))
    (write-region "{broken\n" nil (nnnostr--store-file "g") t 'silent)
    (should-error (nnnostr--store-read "g") :type 'json-error)))
+
+(defconst nnnostr-tests--npub
+  "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d"
+  "The npub of the public test key 01, which signed the fixtures.")
+
+(defmacro nnnostr-tests--with-backend (relays &rest body)
+  "Run BODY with an empty store, RELAYS and a fresh server buffer."
+  (declare (indent 1))
+  `(nnnostr-tests--with-store
+    (let ((nnnostr-relays ,relays)
+          (nntp-server-buffer (generate-new-buffer " *nnnostr-test-server*")))
+      (unwind-protect (progn ,@body)
+        (kill-buffer nntp-server-buffer)))))
+
+(defun nnnostr-tests--server-text ()
+  "Return the text of `nntp-server-buffer'."
+  (with-current-buffer nntp-server-buffer (buffer-string)))
+
+(ert-deftest nnnostr-backend-reads-a-group ()
+  "Create and scan a group, then build NOV lines and articles with threads."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-relay
+   (nnnostr-tests--with-backend (list nnnostr-tests--relay)
+     (should (nnnostr-request-create-group nnnostr-tests--npub))
+     (should (nnnostr-request-scan nnnostr-tests--npub))
+     (should (nnnostr-request-group nnnostr-tests--npub))
+     (should (equal (nnnostr-tests--server-text)
+                    (format "211 3 1 3 %S\n" nnnostr-tests--npub)))
+     (should (eq (nnnostr-retrieve-headers '(1 2 3) nnnostr-tests--npub) 'nov))
+     (let ((fields (mapcar (lambda (line) (split-string line "\t"))
+                           (split-string (nnnostr-tests--server-text) "\n" t))))
+       (should (equal (mapcar #'cadr fields) '("fixture one" "fixture two" "a reply")))
+       (should (equal (nth 5 (nth 2 fields))
+                      "<35589e880e77b5673dea1b7ff57cd71591bcb58d5b50b01b94066ce703c454c2@nostr>")))
+     (should (equal (nnnostr-request-article 3 nnnostr-tests--npub)
+                    (cons nnnostr-tests--npub 3)))
+     (should (string-search "\nReferences: <35589e88" (nnnostr-tests--server-text)))
+     (should (string-suffix-p "\n\na reply" (nnnostr-tests--server-text)))
+     (should (equal (nnnostr-request-article
+                     "<f0ceb8f83765c8634d215278951ae4f9d8161a295eaae9de070d68536c15857d@nostr>"
+                     nnnostr-tests--npub)
+                    (cons nnnostr-tests--npub 2))))))
+
+(ert-deftest nnnostr-backend-reports-errors ()
+  "Keep the reason as the status message when a scan or a create fails."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-backend '("ws://localhost:10549")
+    (should-not (nnnostr-request-create-group "not-an-npub"))
+    (should (string-search "decode" nnnostr-status-string))
+    (should-not (file-exists-p (nnnostr--store-file "not-an-npub")))
+    (nnnostr-request-scan nnnostr-tests--npub)
+    (should (string-search "make the group again" nnnostr-status-string))
+    (should (nnnostr-request-create-group nnnostr-tests--npub))
+    (nnnostr-request-scan nnnostr-tests--npub)
+    (should (string-search "failed to connect" nnnostr-status-string))))
+
+(ert-deftest nnnostr-backend-lists-groups-from-files ()
+  "List each group file as an active line, without the network."
+  (nnnostr-tests--with-backend nil
+    (nnnostr--store-add "npub1empty" nil)
+    (write-region "" nil (nnnostr--store-file "npub1empty") nil 'silent)
+    (nnnostr--store-add "npub1two" (list (nnnostr-tests--event ?1 100)
+                                         (nnnostr-tests--event ?2 200)))
+    (should (nnnostr-request-list))
+    (should (equal (sort (split-string (nnnostr-tests--server-text) "\n" t) #'string<)
+                   '("\"npub1empty\" 0 1 y" "\"npub1two\" 2 1 y")))))
+
+(ert-deftest nnnostr-backend-answers-gnus-request-list ()
+  "Answer `gnus-request-list', which Gnus calls on its first start."
+  (nnnostr-tests--with-backend nil
+    (should (gnus-request-list '(nnnostr "")))))
+
+(ert-deftest nnnostr-backend-live ()
+  "Read a real group from the default relays, without posting."
+  (skip-unless (and (equal (getenv "NNNOSTR_TEST_LIVE") "1")
+                    (executable-find "nak")))
+  (nnnostr-tests--with-backend nnnostr-tests--live-relays
+    (let ((npub "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6"))
+      (should (nnnostr-request-create-group npub))
+      (nnnostr-request-scan npub)
+      (should (nnnostr-request-group npub))
+      (should (string-match (rx string-start "211 " (group (+ digit))) (nnnostr-tests--server-text)))
+      (should (> (string-to-number (match-string 1 (nnnostr-tests--server-text))) 0)))))
 
 (provide 'nnnostr-tests)
 

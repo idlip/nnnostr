@@ -36,12 +36,27 @@
 (require 'gnus)
 (require 'nnoo)
 (require 'nnheader)
+(require 'message)
 (require 'nnnostr-data)
 
 (nnoo-declare nnnostr)
 
 (defvoo nnnostr-directory (nnheader-concat gnus-directory "nnnostr/")
   "Directory where nnnostr keeps one file of notes per group.")
+
+(defvoo nnnostr-relays '("wss://relay.damus.io" "wss://nos.lol")
+  "Relays to read notes from.
+The default is the relays that nak itself falls back to.")
+
+(defvoo nnnostr-fetch-limit 100
+  "Most notes to fetch for a group each time Gnus checks it.")
+
+(defvoo nnnostr-status-string ""
+  "Last message from nnnostr.")
+
+(nnoo-define-basics nnnostr)
+
+(gnus-declare-backend "nnnostr" 'none)
 
 (defun nnnostr--store-file (group)
   "Return the file that stores the notes of GROUP."
@@ -100,6 +115,155 @@ Return all stored notes as a list of (NUMBER . EVENT)."
     (append entries
             (seq-map-indexed (lambda (event index) (cons (+ count index 1) event))
                              new))))
+
+(defun nnnostr--groups ()
+  "Return the names of all groups, one per file in `nnnostr-directory'."
+  (when (file-directory-p nnnostr-directory)
+    (mapcar #'file-name-base
+            (directory-files nnnostr-directory nil (rx ".jsonl" string-end)))))
+
+(defun nnnostr--pubkey (group)
+  "Return the public key in hex that GROUP, an npub, names."
+  (let ((pubkey (nnnostr-data-decode group)))
+    (unless (nnnostr-data-hex-id-p pubkey)
+      (error "The group name %s is not an npub" group))
+    pubkey))
+
+(defun nnnostr--fetch (group)
+  "Fetch the latest notes of GROUP, an npub, and store the new ones.
+Return all stored notes as a list of (NUMBER . EVENT)."
+  (let ((pubkey (nnnostr--pubkey group)))
+    (unless (file-exists-p (nnnostr--store-file group))
+      (error "No file for group %s in %s; make the group again with G m"
+             group nnnostr-directory))
+    (nnnostr--store-add group
+                        (nnnostr-data-req (list (cons 'kinds [1])
+                                                (cons 'authors (vector pubkey))
+                                                (cons 'limit nnnostr-fetch-limit))
+                                          nnnostr-relays))))
+
+(defun nnnostr--message-id (id)
+  "Return the Message-ID for the event ID."
+  (format "<%s@nostr>" id))
+
+(defun nnnostr--subject (content)
+  "Return the first line of CONTENT as a subject, without tabs."
+  (let ((line (car (split-string (string-trim content) "\n"))))
+    (truncate-string-to-width (string-replace "\t" " " (or line "")) 80)))
+
+(defun nnnostr--header (group number event)
+  "Return the Gnus header of EVENT, article NUMBER in GROUP.
+From is the npub of GROUP, since a group holds the notes of one person."
+  (make-full-mail-header
+   number
+   (nnnostr--subject (alist-get 'content event))
+   group
+   (message-make-date (alist-get 'created_at event))
+   (nnnostr--message-id (alist-get 'id event))
+   (mapconcat #'nnnostr--message-id (nnnostr-data-thread-ids event) " ")
+   0 0))
+
+(defun nnnostr--find-entry (article entries)
+  "Return the entry of ARTICLE in ENTRIES.
+ARTICLE is an article number or a Message-ID string."
+  (if (numberp article)
+      (assq article entries)
+    (seq-find (lambda (entry)
+                (equal (nnnostr--message-id (alist-get 'id (cdr entry))) article))
+              entries)))
+
+(defun nnnostr--insert-article (group number event)
+  "Insert EVENT, article NUMBER in GROUP, as a plain text article."
+  (let ((header (nnnostr--header group number event)))
+    (insert "From: " (mail-header-from header) "\n"
+            "Subject: " (mail-header-subject header) "\n"
+            "Date: " (mail-header-date header) "\n"
+            "Message-ID: " (mail-header-id header) "\n")
+    (unless (string-empty-p (mail-header-references header))
+      (insert "References: " (mail-header-references header) "\n"))
+    ;; Same as nnrss.el: the body is already decoded text.
+    (insert "Content-Type: text/plain; charset=gnus-decoded\n\n"
+            (alist-get 'content event))))
+
+(defun nnnostr--change-server (server)
+  "Make SERVER the current nnnostr server, and open it if needed."
+  (when (and server (not (nnnostr-server-opened server)))
+    (nnnostr-open-server server)))
+
+(defun nnnostr--report (text)
+  "Show TEXT as an nnnostr error and keep it as the status.  Return nil."
+  (nnheader-message 1 "nnnostr: %s" text)
+  (nnheader-report 'nnnostr "%s" text))
+
+(deffoo nnnostr-request-create-group (group &optional server _args)
+  "Create GROUP on SERVER: check that it is an npub, and make its file."
+  (nnnostr--change-server server)
+  (condition-case err
+      (let ((file (nnnostr--store-file group)))
+        (nnnostr--pubkey group)
+        (make-directory (file-name-directory file) t)
+        (unless (file-exists-p file)
+          (write-region "" nil file nil 'silent))
+        t)
+    (error (nnheader-report 'nnnostr "%s" (error-message-string err)))))
+
+(deffoo nnnostr-request-scan (&optional group server)
+  "Fetch new notes for GROUP on SERVER, or for all groups if GROUP is nil.
+Show an error for each group that fails, and go on with the others."
+  (nnnostr--change-server server)
+  (dolist (name (if group (list group) (nnnostr--groups)))
+    (condition-case err
+        (nnnostr--fetch name)
+      (error (nnnostr--report (format "%s: %s" name (error-message-string err))))))
+  t)
+
+(deffoo nnnostr-request-list (&optional server)
+  "Insert one active line per group on SERVER, from the local files only."
+  (nnnostr--change-server server)
+  (with-current-buffer nntp-server-buffer
+    (erase-buffer)
+    (dolist (group (nnnostr--groups))
+      (let ((count (length (nnnostr--store-read group))))
+        (insert (format "%S %d 1 y\n" group count)))))
+  t)
+
+(deffoo nnnostr-request-group (group &optional server dont-check _info)
+  "Report the article range of GROUP on SERVER, from its local file.
+With DONT-CHECK, do nothing.  `nnnostr-request-scan' fetches new notes."
+  (nnnostr--change-server server)
+  (if dont-check
+      t
+    (condition-case err
+        (let ((count (length (nnnostr--store-read group))))
+          (nnheader-insert "211 %d 1 %d %S\n" count count group)
+          t)
+      (error (nnheader-report 'nnnostr "%s" (error-message-string err))))))
+
+(deffoo nnnostr-retrieve-headers (articles &optional group server _fetch-old)
+  "Insert NOV lines for ARTICLES of GROUP on SERVER."
+  (nnnostr--change-server server)
+  (let ((entries (nnnostr--store-read group)))
+    (with-current-buffer nntp-server-buffer
+      (erase-buffer)
+      (dolist (article articles)
+        (when-let* ((entry (nnnostr--find-entry article entries)))
+          (nnheader-insert-nov (nnnostr--header group (car entry) (cdr entry)))))))
+  'nov)
+
+(deffoo nnnostr-request-article (article &optional group server to-buffer)
+  "Insert ARTICLE of GROUP on SERVER in TO-BUFFER.
+ARTICLE is an article number or a Message-ID.  Return (GROUP . NUMBER)."
+  (nnnostr--change-server server)
+  (if-let* ((entry (nnnostr--find-entry article (nnnostr--store-read group))))
+      (with-current-buffer (or to-buffer nntp-server-buffer)
+        (erase-buffer)
+        (nnnostr--insert-article group (car entry) (cdr entry))
+        (cons group (car entry)))
+    (nnheader-report 'nnnostr "No article %s in %s" article group)))
+
+(deffoo nnnostr-close-group (_group &optional _server)
+  "Close the group.  nnnostr keeps no state for an open group."
+  t)
 
 (provide 'nnnostr)
 
