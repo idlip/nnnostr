@@ -1,0 +1,5 @@
+docs/
+CLAUDE.md
+.envrc
+.direnv/
+*.elc
