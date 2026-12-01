@@ -53,7 +53,7 @@ See https://github.com/fiatjaf/nak."
     (insert-file-contents file)
     (string-trim (buffer-string))))
 
-(defun nnnostr-data--parse-lines ()
+(defun nnnostr-data-parse-lines ()
   "Parse each line of the current buffer as one JSON event.
 Return the events as a list of alists, in buffer order."
   (goto-char (point-min))
@@ -83,13 +83,21 @@ See NIP-01: https://github.com/nostr-protocol/nips/blob/master/01.md"
             (unless (eq status 0)
               (error "The nak req command failed with exit status %s: %s"
                      status (nnnostr-data--file-text error-file)))
-            (nnnostr-data--parse-lines)))
+            (nnnostr-data-parse-lines)))
       (delete-file error-file))))
+
+(defun nnnostr-data-event-json (event)
+  "Return EVENT as a one-line JSON string.
+EVENT is an alist as returned by `nnnostr-data-req'.  Its tags are
+lists, and `json-serialize' writes lists as objects, so turn the
+tags into vectors first."
+  (let ((tags (vconcat (mapcar #'vconcat (alist-get 'tags event)))))
+    (json-serialize (cons (cons 'tags tags) (assq-delete-all 'tags (copy-alist event))))))
 
 (defun nnnostr-data--event-id-p (object)
   "Return non-nil if OBJECT is an event id: 64 lowercase hex characters."
   (and (stringp object)
-       (string-match-p (rx string-start (= 64 (any "0-9a-f")) string-end) object)))
+       (string-match-p (rx string-start (= 64 (in "0-9a-f")) string-end) object)))
 
 (defun nnnostr-data--marked-p (tag)
   "Return non-nil if the \"e\" TAG has a marker."

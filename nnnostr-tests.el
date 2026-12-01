@@ -18,6 +18,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'nnnostr-data)
+(require 'nnnostr)
 
 (defconst nnnostr-tests--directory
   (file-name-directory (or load-file-name buffer-file-name))
@@ -161,6 +162,61 @@ Return the process once the relay listens."
   "Drop ids that are not 64 lowercase hex characters."
   (should-not (nnnostr-data-thread-ids
                (nnnostr-tests--note '("e" "abc> <evil@x" "" "root")))))
+
+(defun nnnostr-tests--event (id created-at &optional content)
+  "Return a kind 1 event with ID made of one hex digit, CREATED-AT and CONTENT."
+  `((id . ,(make-string 64 id)) (pubkey . ,(make-string 64 ?f))
+    (created_at . ,created-at) (kind . 1)
+    (tags . (("e" ,nnnostr-tests--root "" "root")))
+    (content . ,(or content "hello")) (sig . ,(make-string 128 ?0))))
+
+(defmacro nnnostr-tests--with-store (&rest body)
+  "Run BODY with `nnnostr-directory' set to a new temporary directory."
+  `(let ((nnnostr-directory (file-name-as-directory (make-temp-file "nnnostr-test-" t))))
+     (unwind-protect (progn ,@body)
+       (delete-directory nnnostr-directory t))))
+
+(defun nnnostr-tests--numbers (entries)
+  "Return an alist of (FIRST-ID-CHARACTER . NUMBER) for ENTRIES."
+  (mapcar (lambda (entry) (cons (aref (alist-get 'id (cdr entry)) 0) (car entry)))
+          entries))
+
+(ert-deftest nnnostr-store-numbers-new-notes-oldest-first ()
+  "Number new notes by time, then id, and store each note once."
+  (nnnostr-tests--with-store
+   (should (equal (nnnostr-tests--numbers
+                   (nnnostr--store-add "g" (list (nnnostr-tests--event ?3 300)
+                                                 (nnnostr-tests--event ?2 100)
+                                                 (nnnostr-tests--event ?1 100)
+                                                 (nnnostr-tests--event ?3 300))))
+                  '((?1 . 1) (?2 . 2) (?3 . 3))))))
+
+(ert-deftest nnnostr-store-keeps-numbers-across-fetches ()
+  "Keep known numbers, and give a late old note the next number."
+  (nnnostr-tests--with-store
+   (nnnostr--store-add "g" (list (nnnostr-tests--event ?1 100) (nnnostr-tests--event ?2 200)))
+   (should (equal (nnnostr-tests--numbers
+                   (nnnostr--store-add "g" (list (nnnostr-tests--event ?2 200)
+                                                 (nnnostr-tests--event ?0 50))))
+                  '((?1 . 1) (?2 . 2) (?0 . 3))))
+   (should (equal (nnnostr-tests--numbers (nnnostr--store-read "g"))
+                  '((?1 . 1) (?2 . 2) (?0 . 3))))))
+
+(ert-deftest nnnostr-store-round-trips-events ()
+  "Read back the same event, with tags and non-ASCII text intact."
+  (nnnostr-tests--with-store
+   (let ((event (nnnostr-tests--event ?1 100 "नमस्ते, tab\there \"quoted\"")))
+     (nnnostr--store-add "g" (list event))
+     (let ((stored (cdr (car (nnnostr--store-read "g")))))
+       (dolist (key '(id pubkey created_at kind tags content sig))
+         (should (equal (alist-get key stored) (alist-get key event))))))))
+
+(ert-deftest nnnostr-store-fails-on-a-bad-line ()
+  "Signal an error, never renumber, when the file has a bad line."
+  (nnnostr-tests--with-store
+   (nnnostr--store-add "g" (list (nnnostr-tests--event ?1 100)))
+   (write-region "{broken\n" nil (nnnostr--store-file "g") t 'silent)
+   (should-error (nnnostr--store-read "g") :type 'json-error)))
 
 (provide 'nnnostr-tests)
 
