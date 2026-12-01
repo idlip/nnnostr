@@ -7,7 +7,7 @@ default:
     @just --list
 
 # Run an in-memory test relay on ws://localhost:10547.
-relay:
+serve:
     nak serve --port {{relay_port}}
 
 # Query the local relay, for example: just req -k 1
@@ -15,14 +15,14 @@ relay:
 req *args:
     nak req "$@" ws://localhost:{{relay_port}}
 
-# Publish a note to the local relay as the test key, for example: just post 'hello'
+# Publish a note to the local relay as the test key, for example: just event 'hello'
 [positional-arguments]
-post content *args:
+event content *args:
     #!/usr/bin/env bash
     set -euo pipefail
     content="$1"
     shift
-    for arg in "$@"; do case "$arg" in *://*) echo "post: only the local relay is allowed" >&2; exit 1;; esac; done
+    for arg in "$@"; do case "$arg" in *://*) echo "event: only the local relay is allowed" >&2; exit 1;; esac; done
     NOSTR_SECRET_KEY={{test_key}} nak event -c "$content" "$@" ws://localhost:{{relay_port}}
 
 # Print the text of one NIP, for example: just nip 10
@@ -30,7 +30,7 @@ nip number:
     nak nip {{number}}
 
 # Clone reference repositories to read, not to run.
-refs:
+refs-clone:
     mkdir -p docs/refs
     test -d docs/refs/nips || git clone --depth 1 https://github.com/nostr-protocol/nips docs/refs/nips
     test -d docs/refs/nak || git clone --depth 1 https://github.com/fiatjaf/nak docs/refs/nak
@@ -39,7 +39,7 @@ refs:
     test -d docs/refs/ement.el || git clone --depth 1 https://github.com/alphapapa/ement.el docs/refs/ement.el
 
 # Update every reference clone to its latest commit.
-refs-update:
+refs-pull:
     for repo in docs/refs/*/; do git -C "$repo" pull --ff-only; done
 
 # Byte-compile with warnings as errors, checkdoc, then tests.
