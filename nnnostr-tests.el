@@ -548,6 +548,41 @@ variables globally, so give BODY its own copy of both."
         (should (string-search "\nX-Nostr-Reply-To: https://web/nevent135589e88\n"
                                (nnnostr-tests--server-text)))))))
 
+(defconst nnnostr-tests--alice (make-string 64 ?d)
+  "A public key in hex for reply tests.")
+
+(defconst nnnostr-tests--bob (make-string 64 ?e)
+  "Another public key in hex for reply tests.")
+
+(ert-deftest nnnostr-data-note-without-parent ()
+  "Make a new note with no tags, which serializes as an empty array."
+  (let ((note (nnnostr-data-note "hello")))
+    (should (equal (alist-get 'kind note) 1))
+    (should (integerp (alist-get 'created_at note)))
+    (should-not (alist-get 'tags note))
+    (should (string-search "\"tags\":[]" (nnnostr-data-event-json note)))))
+
+(ert-deftest nnnostr-data-note-replies-to-a-root ()
+  "Reply to a note that starts a thread: one root e tag and its author."
+  (let ((parent `((id . ,nnnostr-tests--parent) (pubkey . ,nnnostr-tests--alice) (tags))))
+    (should (equal (alist-get 'tags (nnnostr-data-note "hi" parent "wss://r"))
+                   `(("e" ,nnnostr-tests--parent "wss://r" "root" ,nnnostr-tests--alice)
+                     ("p" ,nnnostr-tests--alice))))))
+
+(ert-deftest nnnostr-data-note-replies-in-a-thread ()
+  "Reply deep in a thread: root and reply e tags, and every p tag once."
+  (let* ((parent `((id . ,nnnostr-tests--parent) (pubkey . ,nnnostr-tests--alice)
+                   (tags . (("e" ,nnnostr-tests--root "" "root")
+                            ("p" ,nnnostr-tests--bob) ("p" ,nnnostr-tests--alice)
+                            ("p" "not-a-key")))))
+         (reply (nnnostr-data-note "hi" parent)))
+    (should (equal (alist-get 'tags reply)
+                   `(("e" ,nnnostr-tests--root "" "root")
+                     ("e" ,nnnostr-tests--parent "" "reply" ,nnnostr-tests--alice)
+                     ("p" ,nnnostr-tests--alice) ("p" ,nnnostr-tests--bob))))
+    (should (equal (nnnostr-data-thread-ids reply)
+                   (list nnnostr-tests--root nnnostr-tests--parent)))))
+
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."
   (skip-unless (and (equal (getenv "NNNOSTR_TEST_LIVE") "1")

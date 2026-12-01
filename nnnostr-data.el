@@ -161,8 +161,9 @@ See NIP-19: https://github.com/nostr-protocol/nips/blob/master/19.md"
       codes)))
 
 (defun nnnostr-data-follows (event)
-  "Return the public keys in hex that the kind 3 follow list EVENT holds.
-Drop \"p\" tags that do not hold a valid key.
+  "Return the public keys in hex in the \"p\" tags of EVENT, each once.
+For a kind 3 follow list, these are the people followed.  Drop \"p\"
+tags that do not hold a valid key.
 See NIP-02: https://github.com/nostr-protocol/nips/blob/master/02.md"
   (delete-dups
    (seq-filter #'nnnostr-data-hex-id-p
@@ -176,6 +177,30 @@ Use one nak call, which reads the keys on stdin."
     (split-string (nnnostr-data--run-nak (concat (string-join pubkeys "\n") "\n")
                                          "encode" "npub")
                   "\n" t)))
+
+(defun nnnostr-data-reply-tags (parent relay)
+  "Return the NIP-10 tags of a reply to the event PARENT.
+Mark the thread root and PARENT, and tag the author of PARENT and the
+people PARENT tags.  RELAY is the relay hint, or \"\".
+See NIP-10: https://github.com/nostr-protocol/nips/blob/master/10.md"
+  (let ((id (alist-get 'id parent))
+        (author (alist-get 'pubkey parent))
+        (root (car (nnnostr-data-thread-ids parent))))
+    (append (if root
+                (list (list "e" root relay "root")
+                      (list "e" id relay "reply" author))
+              (list (list "e" id relay "root" author)))
+            (mapcar (lambda (pubkey) (list "p" pubkey))
+                    (delete-dups (cons author (nnnostr-data-follows parent)))))))
+
+(defun nnnostr-data-note (content &optional parent relay)
+  "Return an unsigned kind 1 note with CONTENT, as an event alist.
+When PARENT is an event, the note replies to it, with RELAY as hint.
+nak fills in the pubkey, id and signature when it signs."
+  (list (cons 'kind 1)
+        (cons 'created_at (truncate (float-time)))
+        (cons 'tags (and parent (nnnostr-data-reply-tags parent (or relay ""))))
+        (cons 'content content)))
 
 (defun nnnostr-data-hashtags (event)
   "Return the hashtags of EVENT from its \"t\" tags, each once.
