@@ -42,6 +42,7 @@
 nnnostr needs nak to talk to relays and to sign events.
 See https://github.com/fiatjaf/nak."
   :type 'string
+  :group 'nnnostr
   :package-version '(nnnostr . "0.1"))
 
 (defcustom nnnostr-web-urls '((t . "https://njump.me/%s"))
@@ -52,6 +53,7 @@ Only naddr codes, and some nevent codes, carry a kind.
 See NIP-21: https://github.com/nostr-protocol/nips/blob/master/21.md"
   :type '(alist :key-type (choice (integer :tag "Kind") (const :tag "Any other" t))
                 :value-type (string :tag "URL template"))
+  :group 'nnnostr
   :package-version '(nnnostr . "0.1"))
 
 (defcustom nnnostr-nak-timeout 60
@@ -59,6 +61,7 @@ See NIP-21: https://github.com/nostr-protocol/nips/blob/master/21.md"
 Reads end in about a second.  Signing with a bunker may need time
 while you approve the note on another device."
   :type 'natnum
+  :group 'nnnostr
   :package-version '(nnnostr . "0.1"))
 
 (defun nnnostr-data--program ()
