@@ -42,15 +42,20 @@ refs-clone:
 refs-pull:
     for repo in docs/refs/*/; do git -C "$repo" pull --ff-only; done
 
-# Byte-compile with warnings as errors, checkdoc, relint, then tests.
+# Byte-compile with warnings as errors, checkdoc, package-lint, relint, then tests.
 check: && test
     #!/usr/bin/env bash
     set -euo pipefail
-    trap 'rm -f ./*.elc' EXIT
+    elpa=$(mktemp -d)
+    trap 'rm -f ./*.elc; rm -rf "$elpa"' EXIT
     test -f tools/lint/relint.el || { echo "tools/lint is missing: copy package-lint.el, relint.el and xr.el there (not tracked in git)"; exit 1; }
     emacs -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile *.el
     checkdoc=$(emacs -Q --batch -L . --eval '(dolist (file (file-expand-wildcards "*.el")) (checkdoc-file file))' 2>&1)
     [ -z "$checkdoc" ] || { echo "$checkdoc"; exit 1; }
+    emacs -Q --batch -L . -l tools/lint/package-lint.el \
+        --eval "(setq package-user-dir \"$elpa\")" \
+        --eval '(setq package-lint-main-file "nnnostr.el")' \
+        -f package-lint-batch-and-exit nnnostr.el nnnostr-data.el
     emacs -Q --batch -L . -l tools/lint/xr.el -l tools/lint/relint.el -f relint-batch *.el
 
 test:
