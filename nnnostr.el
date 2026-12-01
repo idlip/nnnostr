@@ -37,6 +37,7 @@
 (require 'nnoo)
 (require 'nnheader)
 (require 'message)
+(require 'mm-decode)
 (require 'gnus-art)
 (require 'browse-url)
 (require 'nnnostr-data)
@@ -67,7 +68,7 @@ https://github.com/nostr-protocol/nips/blob/master/02.md")
 
 (nnoo-define-basics nnnostr)
 
-(gnus-declare-backend "nnnostr" 'none 'address)
+(gnus-declare-backend "nnnostr" 'post 'address)
 
 (defconst nnnostr-link-regexp
   (rx "nostr:" (or "npub" "nprofile" "note" "nevent" "naddr") "1"
@@ -289,6 +290,7 @@ note, because `gnus-summary-browse-url' reads links from the body only."
          (nevent (progn (nnnostr--cache-nevents (list event))
                         (gethash (alist-get 'id event) nnnostr--nevents))))
     (insert "From: " (mail-header-from header) "\n"
+            "Newsgroups: " group "\n"
             "Subject: " (mail-header-subject header) "\n"
             "Date: " (mail-header-date header) "\n"
             "Message-ID: " (mail-header-id header) "\n")
@@ -415,6 +417,58 @@ ARTICLE is an article number or a Message-ID.  Return (GROUP . NUMBER)."
             (cons group (car entry)))
         (nnheader-report 'nnnostr "No article %s in %s" article group))
     (error (nnheader-report 'nnnostr "%s" (error-message-string err)))))
+
+(defun nnnostr--draft-field (header)
+  "Return the value of HEADER in the draft in the current buffer, or nil."
+  (save-restriction
+    (message-narrow-to-head)
+    (message-fetch-field header)))
+
+(defun nnnostr--draft-body ()
+  "Return the plain text body of the encoded draft in the current buffer."
+  (let ((handle (mm-dissect-buffer t t)))
+    (unwind-protect
+        (string-trim
+         (decode-coding-string
+          (mm-get-part handle)
+          (intern (or (mail-content-type-get (mm-handle-type handle) 'charset) "utf-8"))))
+      (mm-destroy-parts handle))))
+
+(defun nnnostr--draft-parent (group)
+  "Return the event that the draft in the current buffer replies to, or nil.
+The last Message-ID in References is the parent.  Find it in GROUP."
+  (when-let* ((references (nnnostr--draft-field "References")))
+    (let ((parent (car (last (split-string references)))))
+      (or (cdr (nnnostr--find-entry parent (nnnostr--store-read group)))
+          (user-error "The note %s is not in group %s" parent group)))))
+
+(defun nnnostr--confirm-publish (note)
+  "Show NOTE and the relays it goes to, and ask whether to publish it."
+  (with-current-buffer-window "*nnnostr publish*" nil
+      (lambda (window answer)
+        (quit-window t window)
+        answer)
+    (insert (format "Publish this note to %s?\n\n" (string-join nnnostr-relays " "))
+            (nnnostr-data-event-json note) "\n")
+    (yes-or-no-p (format "Publish to %d relays? " (length nnnostr-relays)))))
+
+(deffoo nnnostr-request-post (&optional server)
+  "Publish the draft in the current buffer as a note on SERVER.
+A draft with References replies to the last note in it.  Ask first,
+and sign with the key of `nnnostr-npub'.  Return t when published."
+  (nnnostr--change-server server)
+  (condition-case err
+      (progn
+        (unless nnnostr-npub
+          (user-error "Set nnnostr-npub in the server to post"))
+        (let* ((group (nnnostr--draft-field "Newsgroups"))
+               (note (nnnostr-data-note (nnnostr--draft-body)
+                                        (and group (nnnostr--draft-parent group))
+                                        (car nnnostr-relays))))
+          (if (nnnostr--confirm-publish note)
+              (progn (nnnostr-data-publish note nnnostr-npub nnnostr-relays) t)
+            (nnheader-report 'nnnostr "Not published"))))
+    (error (nnnostr--report (error-message-string err)))))
 
 (deffoo nnnostr-close-group (_group &optional _server)
   "Close the group.  nnnostr keeps no state for an open group."

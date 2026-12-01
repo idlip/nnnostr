@@ -667,6 +667,74 @@ variables globally, so give BODY its own copy of both."
                                 (should-error (nnnostr-data-publish (nnnostr-data-note "x")
                                                                     "npub1x" '("ws://r"))))))))))
 
+(defun nnnostr-tests--draft (references body)
+  "Insert a draft as Gnus hands it to request-post, with REFERENCES and BODY."
+  (insert "Newsgroups: " nnnostr-tests--npub "\nSubject: Re: x\n"
+          (if references (format "References: %s\n" references) "")
+          "MIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\n"
+          "Content-Transfer-Encoding: quoted-printable\n\n" body "\n"))
+
+(defun nnnostr-tests--fixture-events ()
+  "Return the events of the fixture file."
+  (with-temp-buffer
+    (insert-file-contents (expand-file-name "test/events.jsonl" nnnostr-tests--directory))
+    (nnnostr-data-parse-lines)))
+
+(ert-deftest nnnostr-backend-declares-posting ()
+  "Declare the post ability, so f and a in a group post through nnnostr."
+  (should (memq 'post (assoc "nnnostr" gnus-valid-select-methods))))
+
+(ert-deftest nnnostr-backend-reads-the-draft-body ()
+  "Decode the MIME body of a draft back to plain text."
+  (with-temp-buffer
+    (nnnostr-tests--draft nil "namaste =E0=A4=A8=E0=A4=AE=E0=A4=B8=E0=A5=8D=E0=A4=A4=E0=A5=87\nline two")
+    (should (equal (nnnostr--draft-body) "namaste नमस्ते\nline two")))
+  (with-temp-buffer
+    (insert "Newsgroups: npub1x\nSubject: x\n\nplain text\n")
+    (should (equal (nnnostr--draft-body) "plain text"))))
+
+(ert-deftest nnnostr-backend-posts-a-reply ()
+  "Publish a draft as a NIP-10 reply to the note in References."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-relay
+   (nnnostr-tests--with-backend (list nnnostr-tests--relay)
+     (nnnostr-tests--with-secret nnnostr-tests--secret
+       (let ((nnnostr-npub nnnostr-tests--npub)
+             (root "35589e880e77b5673dea1b7ff57cd71591bcb58d5b50b01b94066ce703c454c2"))
+         (make-directory (file-name-directory (nnnostr--store-file nnnostr-tests--npub)) t)
+         (nnnostr--store-add nnnostr-tests--npub (nnnostr-tests--fixture-events))
+         (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t)))
+           (with-temp-buffer
+             (nnnostr-tests--draft (format "<%s@nostr>" root) "my reply")
+             (should (eq (nnnostr-request-post) t))))
+         (let ((replies (nnnostr-data-req `((\#e . [,root])) (list nnnostr-tests--relay))))
+           (should (member "my reply" (mapcar (lambda (event) (alist-get 'content event)) replies)))))))))
+
+(ert-deftest nnnostr-backend-post-asks-first ()
+  "Publish nothing when the answer is no, and say why."
+  (nnnostr-tests--with-backend '("ws://r")
+    (let ((nnnostr-npub nnnostr-tests--npub))
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) nil))
+                ((symbol-function 'make-process) (lambda (&rest _) (error "Must not run nak"))))
+        (with-temp-buffer
+          (nnnostr-tests--draft nil "a new note")
+          (should-not (nnnostr-request-post))
+          (should (equal nnnostr-status-string "Not published")))))))
+
+(ert-deftest nnnostr-backend-post-reports-problems ()
+  "Report a missing nnnostr-npub and an unknown parent, and publish nothing."
+  (nnnostr-tests--with-backend '("ws://r")
+    (cl-letf (((symbol-function 'make-process) (lambda (&rest _) (error "Must not run nak"))))
+      (with-temp-buffer
+        (nnnostr-tests--draft nil "x")
+        (should-not (nnnostr-request-post))
+        (should (string-search "nnnostr-npub" nnnostr-status-string)))
+      (let ((nnnostr-npub nnnostr-tests--npub))
+        (with-temp-buffer
+          (nnnostr-tests--draft (format "<%s@nostr>" (make-string 64 ?a)) "x")
+          (should-not (nnnostr-request-post))
+          (should (string-search "is not in group" nnnostr-status-string)))))))
+
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."
   (skip-unless (and (equal (getenv "NNNOSTR_TEST_LIVE") "1")
