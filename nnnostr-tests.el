@@ -310,6 +310,14 @@ variables globally, so give BODY its own copy of both."
       (should (nnnostr-request-list "a"))
       (should (equal (nnnostr-tests--server-text) "\"npub1one\" 1 1 y\n")))))
 
+(ert-deftest nnnostr-backend-keeps-only-the-group-author ()
+  "Drop events from other authors or of other kinds that a relay sends."
+  (let ((mine (nnnostr-tests--event ?1 100))
+        (other (cons '(pubkey . "other") (nnnostr-tests--event ?2 100)))
+        (profile (cons '(kind . 0) (nnnostr-tests--event ?3 100))))
+    (should (equal (nnnostr--by-author (list mine other profile) 1 (make-string 64 ?f))
+                   (list mine)))))
+
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."
   (skip-unless (and (equal (getenv "NNNOSTR_TEST_LIVE") "1")

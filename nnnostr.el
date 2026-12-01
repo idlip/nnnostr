@@ -151,10 +151,21 @@ Return all stored notes as a list of (NUMBER . EVENT)."
       (error "No file for group %s in %s; make the group again with G m"
              group (nnnostr--server-directory)))
     (nnnostr--store-add group
-                        (nnnostr-data-req (list (cons 'kinds [1])
-                                                (cons 'authors (vector pubkey))
-                                                (cons 'limit nnnostr-fetch-limit))
-                                          nnnostr-relays))))
+                        (nnnostr--by-author
+                         (nnnostr-data-req (list (cons 'kinds [1])
+                                                 (cons 'authors (vector pubkey))
+                                                 (cons 'limit nnnostr-fetch-limit))
+                                           nnnostr-relays)
+                         1 pubkey))))
+
+(defun nnnostr--by-author (events kind pubkey)
+  "Return the EVENTS of KIND by PUBKEY.
+A relay may send events that do not match the filter, and nak only
+checks signatures, so check the author and kind here."
+  (seq-filter (lambda (event)
+                (and (equal (alist-get 'kind event) kind)
+                     (equal (alist-get 'pubkey event) pubkey)))
+              events))
 
 (defun nnnostr--message-id (id)
   "Return the Message-ID for the event ID."
