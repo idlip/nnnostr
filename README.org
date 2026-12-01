@@ -1,0 +1,207 @@
+#+title: nnnostr: read and write Nostr in Gnus
+
+nnnostr is a Gnus back end for Nostr. Each person you follow is a Gnus group, and their notes are articles. Replies show as threads. You reply with =f= and post with =a=, as in any news group. Gnus keeps your read marks, scores and keys as it does for mail and news.
+
+* What Nostr is
+Nostr is an open network for short notes and more. There is no company and no account on a server:
+- You are a key pair. Your public key, written =npub1...=, is your name on the network. Your secret key, written =nsec1...=, signs what you write.
+- Relays are simple servers that store signed notes. You can use many relays, and change them at any time. Nobody can post as you or change your notes, because each note carries your signature.
+- Your follow list is itself a note you publish. Every Nostr app reads the same list, so you keep your follows when you change apps.
+
+Learn more:
+- An introduction: https://nostr.com
+- The protocol, as short documents called NIPs: https://github.com/nostr-protocol/nips
+
+* nak, the Nostr army knife
+nnnostr does not talk to relays itself. It runs [[https://github.com/fiatjaf/nak][nak]], "the nostr army knife": a command line tool that reads from relays, signs and publishes events, and encodes keys. nak does all network and signing work, so nnnostr stays small.
+
+nak must be installed. nnnostr finds it on your =PATH=, or at the path in =nnnostr-nak-program=. Without nak, every command stops with a clear error.
+
+Install nak in one of these ways:
+- On NixOS or with Nix: the =nak= package in nixpkgs.
+- With Go: =go install github.com/fiatjaf/nak@latest=
+- A binary from https://github.com/fiatjaf/nak/releases
+
+Because nnnostr uses nak's own file format, you can also use nak by hand on your nnnostr data (see "Your data").
+
+* Install
+nnnostr needs Emacs 30.1 or later. Clone the repository and load it:
+
+#+begin_src emacs-lisp
+(add-to-list 'load-path "~/src/nnnostr")
+(require 'nnnostr)
+#+end_src
+
+* Setup
+** Read only, no key
+The smallest setup reads public notes and needs no key:
+
+#+begin_src emacs-lisp
+(add-to-list 'gnus-secondary-select-methods '(nnnostr ""))
+#+end_src
+
+Start Gnus, press =G m=, give an npub as the group name and =nnnostr= as the method, then press =M-g= on the new group.
+
+** Full setup
+This setup reads everyone you follow, shows your mentions, gives one timeline, and lets you post:
+
+#+begin_src emacs-lisp
+(setq gnus-secondary-select-methods
+      '((nnnostr ""
+                 ;; Your npub: read your follow list, make a mentions
+                 ;; group, and sign what you post with its key.
+                 (nnnostr-npub "npub1yourkey...")
+                 ;; More people to read, beyond your follow list.
+                 (nnnostr-follows ("npub1someone..."))
+                 ;; Extra relays, always used.  These are the defaults.
+                 (nnnostr-relays ("wss://relay.damus.io" "wss://nos.lol")))
+        ;; One timeline with every person group (Gnus nnvirtual).
+        (nnvirtual "home" (nnvirtual-component-regexp "^nnnostr:npub"))))
+
+;; Subscribe new nnnostr groups at once.  Gnus's default makes new
+;; groups zombies, which you list with A z.
+(setq gnus-options-subscribe "^nnnostr")
+
+;; Optional: show the link headers in articles.
+(setq gnus-visible-headers
+      (concat gnus-visible-headers "\\|^Archived-At:\\|^X-Nostr-"))
+
+;; Optional: keys for the Nostr commands in nnnostr groups.
+(add-hook 'gnus-summary-mode-hook
+          (lambda ()
+            (when (string-prefix-p "nnnostr" gnus-newsgroup-name)
+              (local-set-key (kbd "C-c n f") #'nnnostr-follow)
+              (local-set-key (kbd "C-c n u") #'nnnostr-unfollow)
+              (local-set-key (kbd "C-c n +") #'nnnostr-react))))
+#+end_src
+
+Then make the timeline group once: press =G m=, type =home= as the name and =nnvirtual:home= as the method.
+
+** Your key
+To post, reply, follow or react, nnnostr needs your secret key. It reads the key from =auth-source= at the moment it signs, and passes it to nak only for that one command. Add one line to =~/.authinfo.gpg= (encrypted with GnuPG):
+
+#+begin_example
+machine nostr login npub1yourkey... password nsec1yoursecret...
+#+end_example
+
+A bunker is safer: the key stays in a signer app, such as Amber on Android or nsec.app, and Emacs only holds a connection address (NIP-46). Put the bunker address as the password:
+
+#+begin_example
+machine nostr login npub1yourkey... password bunker://...
+#+end_example
+
+An =ncryptsec= key (NIP-49) does not work: nak asks for its password on a terminal only.
+
+* How you use it
+#+begin_example
+ Gnus                     nnnostr                         nak              relays
+ ----                     -------                         ---              ------
+ g, M-g, F    ------->    read your follow list,  ---->   nak req   ---->  your relays and
+ (get news)               fetch new notes                                  each author's relays
+                                |
+                                v
+                          append new notes to
+                          ~/News/nnnostr/<server>/<npub>.jsonl
+                                |
+ RET (read)   <-------    summary and articles from the file (works offline)
+
+ f, F, a      ------->    message-mode draft
+ C-c C-c      ------->    show the event and relays, ask  ->  nak event  ->  relays
+                          (key from auth-source)
+#+end_example
+
+1. Start Gnus. New groups for the people you follow appear, one per npub, plus =mentions=.
+2. Press =g= to fetch new notes for all groups, or =M-g= on one group.
+3. Enter a group and read. Replies sit under their parents.
+4. Press =f= on a note to reply, or =a= in the group buffer to post a new note. Write, then press =C-c C-c=. nnnostr shows the exact event and the relays, and publishes only after you say yes.
+5. Use =M-x nnnostr-follow=, =nnnostr-unfollow= or =nnnostr-react= on a note, or the keys from the setup above. Press =F= after a follow to see the new group.
+
+* Features
+- *Groups:* one group per person, made from your follow list (NIP-02) and =nnnostr-follows=. Or make one by hand with =G m= and an npub.
+- *Mentions:* a =mentions= group with notes by others that tag you, so replies to you land there.
+- *Timeline:* one group with everyone, through Gnus =nnvirtual=, with no extra code.
+- *Threads:* replies thread under their parents (NIP-10), also across people in the timeline.
+- *Names:* =From= shows each author's profile name (NIP-24).
+- *Links:* =nostr:= links in notes are buttons (NIP-21). They open on a web page from =nnnostr-web-urls=, by default njump.me. Each article also has an =Archived-At= header with its web page, =X-Nostr-*= headers with links to the note, the author and the parent, and one =Link:= line at the end for =gnus-summary-browse-url=.
+- *Hashtags:* a note's hashtags go in the =Keywords= header.
+- *Posting:* reply with =f= or =F=, post with =a=. Replies carry the right thread tags (NIP-10).
+- *Follow and react:* follow or unfollow the author of a note (NIP-02), and like a note or react with an emoji (NIP-25).
+- *Outbox:* read each author from their own relays, and send your posts to your relays and to the relays of the people you tag (NIP-65).
+- *Offline reading:* everything you fetched stays on disk.
+
+* Replying and email
+=f= and =F= reply on Nostr. =a= posts a new note. =r= and =R= are Gnus's email replies, and a back end cannot change them. Gnus asks "Really reply by mail?" first, as long as =gnus-confirm-mail-reply-to-news= is on.
+
+To make =r= and =R= reply on Nostr in nnnostr groups, add this to your config:
+
+#+begin_src emacs-lisp
+(add-hook 'gnus-summary-mode-hook
+          (lambda ()
+            (when (string-prefix-p "nnnostr" gnus-newsgroup-name)
+              (local-set-key "r" #'gnus-summary-followup)
+              (local-set-key "R" #'gnus-summary-followup-with-original))))
+#+end_src
+
+Notes are plain text: NIP-10 asks clients not to use Markdown or HTML in short notes.
+
+* Following safely
+Your follow list is one event, and each new list replaces the old one. So =nnnostr-follow= and =nnnostr-unfollow= start from the newest list on your relays, keep every entry as it is, change one person, show how the count changes, and ask. If the relays return no list, they ask before they start a new one.
+
+* Settings
+Server variables go in the select method, so each server can have its own value:
+
+| Variable              | Default                        | Meaning                                                    |
+|-----------------------+--------------------------------+------------------------------------------------------------|
+| =nnnostr-npub=          | nil                            | Your npub: follow list, mentions group and signing key      |
+| =nnnostr-follows=       | nil                            | More npubs to make groups for                              |
+| =nnnostr-relays=        | =relay.damus.io=, =nos.lol=        | Relays that are always used                                |
+| =nnnostr-outbox=        | t                              | Also use people's own relays (NIP-65)                      |
+| =nnnostr-fetch-limit=   | 100                            | Most notes to fetch per group on each update               |
+| =nnnostr-directory=     | =nnnostr/= under =gnus-directory=  | Where the group files live                                 |
+
+User options (=M-x customize-group RET nnnostr=):
+
+| Option                 | Default                   | Meaning                                         |
+|------------------------+---------------------------+-------------------------------------------------|
+| =nnnostr-nak-program=    | ="nak"=                     | Name or path of nak                             |
+| =nnnostr-nak-timeout=    | 60                        | Seconds before a nak command is stopped         |
+| =nnnostr-web-urls=       | njump.me for all kinds    | Web pages for =nostr:= links, by event kind       |
+
+For a server that talks to a local test relay, set =(nnnostr-outbox nil)=, so it never looks up public relays.
+
+* Your data
+nnnostr keeps each group in one file: =<nnnostr-directory>/<server>/<group>.jsonl=. The server name is =default= for the server with an empty name.
+
+The file uses nak's own format: one event per line, as JSON. The line number is the Gnus article number. nnnostr only adds lines at the end, so article numbers never change.
+
+You can use nak on the file directly. For example, serve a group on a local test relay:
+
+#+begin_src sh
+nak serve --events ~/News/nnnostr/default/npub1....jsonl
+#+end_src
+
+Do not edit or reorder lines by hand. That changes article numbers, and Gnus read marks would then point at the wrong notes. If a group file is lost, nnnostr stops with an error and does not renumber. Make the group again with =G m=.
+
+* Safety
+- Reading needs no key. nak runs without your key for every read.
+- Your key comes from auth-source only when nnnostr signs, and goes to nak only through the =NOSTR_SECRET_KEY= environment variable of that one command. It never goes in a command line, a buffer, a log or a file that nnnostr writes.
+- nnnostr refuses keys that nak would misread, such as short hex keys, before nak runs.
+- Before anything is published, you see the exact event and the relays, and you must say yes.
+- If nak prints your key in an error, nnnostr replaces it with =[secret]=.
+- Every nak command stops after =nnnostr-nak-timeout= seconds, so a silent relay cannot freeze Emacs.
+
+* Known limits
+- Profile names are kept for the Emacs session only. After an offline start, =From= shows npubs until a fetch works.
+- After an unfollow, the person's group stays. Remove it in Gnus as usual.
+- =F= quotes the whole note, including its =Link:= line.
+
+* Roadmap
+- A transient menu with all commands on one key.
+- Open the note at point on the web, on demand.
+- Reposts (NIP-18).
+- Long articles (NIP-23) from plain Markdown buffers, later from Org, and a group to read articles.
+- Hashtag groups, direct messages (NIP-17), search (NIP-50).
+- A mute list (NIP-51). Until then, Gnus scoring and kill files do the job.
+
+* License
+GPL-3.0-or-later. See =LICENSE=.
