@@ -46,33 +46,33 @@ Start Gnus, press =G m=, give an npub as the group name and =nnnostr= as the met
 This setup reads everyone you follow, shows your mentions, gives one timeline, and lets you post:
 
 #+begin_src emacs-lisp
-(setq gnus-secondary-select-methods
-      '((nnnostr ""
-                 ;; Your npub: read your follow list, make a mentions
-                 ;; group, and sign what you post with its key.
-                 (nnnostr-npub "npub1yourkey...")
-                 ;; More people to read, beyond your follow list.
-                 (nnnostr-follows ("npub1someone..."))
-                 ;; Extra relays, always used.  These are the defaults.
-                 (nnnostr-relays ("wss://relay.damus.io" "wss://nos.lol")))
-        ;; One timeline with every person group (Gnus nnvirtual).
-        (nnvirtual "home" (nnvirtual-component-regexp "^nnnostr:npub"))))
+  (setq gnus-secondary-select-methods
+        '((nnnostr ""
+                   ;; Your npub: read your follow list, make a mentions
+                   ;; group, and sign what you post with its key.
+                   (nnnostr-npub "npub1yourkey...")
+                   ;; More people to read, beyond your follow list.
+                   (nnnostr-follows ("npub1someone..."))
+                   ;; Extra relays, always used.  These are the defaults.
+                   (nnnostr-relays ("wss://relay.damus.io" "wss://nos.lol")))
+          ;; One timeline with every person group (Gnus nnvirtual).
+          (nnvirtual "home" (nnvirtual-component-regexp "^nnnostr:npub"))))
 
-;; Subscribe new nnnostr groups at once.  Gnus's default makes new
-;; groups zombies, which you list with A z.
-(setq gnus-options-subscribe "^nnnostr")
+  ;; Subscribe new nnnostr groups at once.  Gnus's default makes new
+  ;; groups zombies, which you list with A z.
+  (setq gnus-options-subscribe "^nnnostr")
 
-;; Optional: show the link headers in articles.
-(setq gnus-visible-headers
-      (concat gnus-visible-headers "\\|^Archived-At:\\|^X-Nostr-"))
+  ;; Optional: show the link headers in articles.
+  (setq gnus-visible-headers
+        (concat gnus-visible-headers "\\|^Archived-At:\\|^X-Nostr-"))
 
-;; Optional: keys for the Nostr commands in nnnostr groups.
-(add-hook 'gnus-summary-mode-hook
-          (lambda ()
-            (when (string-prefix-p "nnnostr" gnus-newsgroup-name)
-              (local-set-key (kbd "C-c n f") #'nnnostr-follow)
-              (local-set-key (kbd "C-c n u") #'nnnostr-unfollow)
-              (local-set-key (kbd "C-c n +") #'nnnostr-react))))
+  ;; Optional: keys for the Nostr commands in nnnostr groups.
+  (add-hook 'gnus-summary-mode-hook
+            (lambda ()
+              (when (string-prefix-p "nnnostr" gnus-newsgroup-name)
+                (local-set-key (kbd "C-c n f") #'nnnostr-follow)
+                (local-set-key (kbd "C-c n u") #'nnnostr-unfollow)
+                (local-set-key (kbd "C-c n +") #'nnnostr-react))))
 #+end_src
 
 Then make the timeline group once: press =G m=, type =home= as the name and =nnvirtual:home= as the method.
@@ -150,14 +150,14 @@ Your follow list is one event, and each new list replaces the old one. So =nnnos
 * Settings
 Server variables go in the select method, so each server can have its own value:
 
-| Variable              | Default                        | Meaning                                                    |
-|-----------------------+--------------------------------+------------------------------------------------------------|
-| =nnnostr-npub=          | nil                            | Your npub: follow list, mentions group and signing key      |
-| =nnnostr-follows=       | nil                            | More npubs to make groups for                              |
-| =nnnostr-relays=        | =relay.damus.io=, =nos.lol=        | Relays that are always used                                |
-| =nnnostr-outbox=        | t                              | Also use people's own relays (NIP-65)                      |
-| =nnnostr-fetch-limit=   | 100                            | Most notes to fetch per group on each update               |
-| =nnnostr-directory=     | =nnnostr/= under =gnus-directory=  | Where the group files live                                 |
+| Variable            | Default                       | Meaning                                                |
+|---------------------+-------------------------------+--------------------------------------------------------|
+| =nnnostr-npub=        | nil                           | Your npub: follow list, mentions group and signing key |
+| =nnnostr-follows=     | nil                           | More npubs to make groups for                          |
+| =nnnostr-relays=      | =relay.damus.io=, =nos.lol=       | Relays that are always used                            |
+| =nnnostr-outbox=      | t                             | Also use people's own relays (NIP-65)                  |
+| =nnnostr-fetch-limit= | 100                           | Most notes to fetch per group on each update           |
+| =nnnostr-directory=   | =nnnostr/= under =gnus-directory= | Where the group files live                             |
 
 User options (=M-x customize-group RET nnnostr=):
 
@@ -199,9 +199,34 @@ Do not edit or reorder lines by hand. That changes article numbers, and Gnus rea
 - A transient menu with all commands on one key.
 - Open the note at point on the web, on demand.
 - Reposts (NIP-18).
+- The Gnus tick mark (=!=) synced both ways with your Nostr bookmarks (NIP-51, kind 10003).
 - Long articles (NIP-23) from plain Markdown buffers, later from Org, and a group to read articles.
 - Hashtag groups, direct messages (NIP-17), search (NIP-50).
 - A mute list (NIP-51). Until then, Gnus scoring and kill files do the job.
 
-* License
-GPL-3.0-or-later. See =LICENSE=.
+* NIPs
+NIPs are the short documents that define Nostr: https://github.com/nostr-protocol/nips. This table lists the NIPs nnnostr supports, and the ones it could support later.
+
+| NIP    | Title                                                | Status    | In nnnostr                                                     |
+|--------+------------------------------------------------------+-----------+----------------------------------------------------------------|
+| [[https://github.com/nostr-protocol/nips/blob/master/01.md][NIP-01]] | Basic protocol flow description                      | Supported | Events, filters and relays, through nak                        |
+| [[https://github.com/nostr-protocol/nips/blob/master/02.md][NIP-02]] | Follow List                                          | Supported | Groups from your follow list; follow and unfollow              |
+| [[https://github.com/nostr-protocol/nips/blob/master/10.md][NIP-10]] | Text Notes and Threads                               | Supported | Notes as articles, threads, replies with the right tags        |
+| [[https://github.com/nostr-protocol/nips/blob/master/19.md][NIP-19]] | bech32-encoded entities                              | Supported | npub, nevent and naddr codes, through nak                      |
+| [[https://github.com/nostr-protocol/nips/blob/master/21.md][NIP-21]] | =nostr:= URI scheme                                    | Supported | =nostr:= links are buttons and open on a web page                |
+| [[https://github.com/nostr-protocol/nips/blob/master/24.md][NIP-24]] | Extra metadata fields and tags                       | Supported | display_name in From, hashtags in Keywords                     |
+| [[https://github.com/nostr-protocol/nips/blob/master/25.md][NIP-25]] | Reactions                                            | Supported | Like or react to a note                                        |
+| [[https://github.com/nostr-protocol/nips/blob/master/46.md][NIP-46]] | Nostr Remote Signing                                 | Supported | Sign with a bunker, through nak                                |
+| [[https://github.com/nostr-protocol/nips/blob/master/65.md][NIP-65]] | Relay List Metadata                                  | Supported | Outbox: read and post through people's own relays, through nak |
+| [[https://github.com/nostr-protocol/nips/blob/master/17.md][NIP-17]] | Private Direct Messages                              | Planned   | Direct messages as a group                                     |
+| [[https://github.com/nostr-protocol/nips/blob/master/18.md][NIP-18]] | Reposts                                              | Planned   | Repost the note at point                                       |
+| [[https://github.com/nostr-protocol/nips/blob/master/23.md][NIP-23]] | Long-form Content                                    | Planned   | Publish articles from Markdown buffers; a group to read them   |
+| [[https://github.com/nostr-protocol/nips/blob/master/50.md][NIP-50]] | Search Capability                                    | Planned   | Search notes on relays that support it                         |
+| [[https://github.com/nostr-protocol/nips/blob/master/51.md][NIP-51]] | Lists                                                | Planned   | Bookmarks synced with the tick mark (=!=); a mute list           |
+| [[https://github.com/nostr-protocol/nips/blob/master/05.md][NIP-05]] | Mapping Nostr keys to DNS-based internet identifiers | Possible  | Show and follow people by =name@domain=                          |
+| [[https://github.com/nostr-protocol/nips/blob/master/09.md][NIP-09]] | Event Deletion Request                               | Possible  | Ask relays to delete a note of your own                        |
+| [[https://github.com/nostr-protocol/nips/blob/master/22.md][NIP-22]] | Comment                                              | Possible  | Reply to things that are not notes, such as articles           |
+| [[https://github.com/nostr-protocol/nips/blob/master/27.md][NIP-27]] | Text Note References                                 | Possible  | Show names for =nostr:npub= mentions inside notes                |
+| [[https://github.com/nostr-protocol/nips/blob/master/36.md][NIP-36]] | Sensitive Content                                    | Possible  | Show a content warning as a header                             |
+| [[https://github.com/nostr-protocol/nips/blob/master/44.md][NIP-44]] | Encrypted Payloads (Versioned)                       | Possible  | Needed for direct messages and private lists, through nak      |
+| [[https://github.com/nostr-protocol/nips/blob/master/89.md][NIP-89]] | Recommended Application Handlers                     | Possible  | Pick a web app for kinds that Gnus does not show               |
