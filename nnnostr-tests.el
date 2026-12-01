@@ -583,6 +583,90 @@ variables globally, so give BODY its own copy of both."
     (should (equal (nnnostr-data-thread-ids reply)
                    (list nnnostr-tests--root nnnostr-tests--parent)))))
 
+(defconst nnnostr-tests--secret (concat (make-string 63 ?0) "1")
+  "The public test key 01, as the 64 character hex that nnnostr accepts.")
+
+(defmacro nnnostr-tests--with-secret (secret &rest body)
+  "Run BODY while auth-source answers every lookup with SECRET."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'auth-source-pick-first-password)
+              (lambda (&rest _) ,secret)))
+     ,@body))
+
+(defmacro nnnostr-tests--with-fake-nak (script &rest body)
+  "Run BODY with `nnnostr-nak-program' set to a shell SCRIPT."
+  (declare (indent 1))
+  (let ((file (make-symbol "file")))
+    `(let ((,file (make-temp-file "nnnostr-fake-nak-")))
+       (unwind-protect
+           (progn
+             (with-temp-file ,file (insert "#!/bin/sh\n" ,script "\n"))
+             (set-file-modes ,file #o700)
+             (let ((nnnostr-nak-program ,file))
+               ,@body))
+         (delete-file ,file)))))
+
+(ert-deftest nnnostr-data-publish-signs-and-publishes ()
+  "Sign with the key from auth-source and publish to the relay."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-relay
+   (nnnostr-tests--with-secret nnnostr-tests--secret
+     (let ((signed (nnnostr-data-publish (nnnostr-data-note "published by a test")
+                                         nnnostr-tests--npub (list nnnostr-tests--relay))))
+       (should (equal (alist-get 'pubkey signed)
+                      "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"))
+       (should (equal (alist-get 'content
+                                 (car (nnnostr-data-req `((ids . [,(alist-get 'id signed)]))
+                                                        (list nnnostr-tests--relay))))
+                      "published by a test"))))))
+
+(ert-deftest nnnostr-data-publish-refuses-bad-keys-before-nak ()
+  "Never run nak without a usable key, and never show the key."
+  (cl-letf (((symbol-function 'make-process) (lambda (&rest _) (error "Must not run nak"))))
+    (dolist (secret '(nil "" "abc" "ncryptsec1qgq0" "nsec1BAD" "npub1xyz"))
+      (nnnostr-tests--with-secret secret
+        (let ((err (should-error (nnnostr-data-publish (nnnostr-data-note "x") "npub1x" '("ws://r"))
+                                 :type 'user-error)))
+          (when (and secret (not (string-empty-p secret)))
+            (should-not (string-search secret (error-message-string err)))))))
+    (should-error (nnnostr-data-publish (nnnostr-data-note "x") "npub1x" nil) :type 'user-error)))
+
+(ert-deftest nnnostr-data-publish-hides-the-key-in-nak-errors ()
+  "Replace the key in nak's error text, which echoes a bad bunker URL."
+  (skip-unless (executable-find "nak"))
+  (let ((secret "bunker://notakey?relay=ws://localhost:10549&secret=topsecret123"))
+    (nnnostr-tests--with-secret secret
+      (let ((message (error-message-string
+                      (should-error (nnnostr-data-publish (nnnostr-data-note "x") nnnostr-tests--npub
+                                                          '("ws://localhost:10549"))))))
+        (should (string-search "[secret]" message))
+        (should-not (string-search "topsecret123" message))))))
+
+(ert-deftest nnnostr-data-publish-stops-after-the-timeout ()
+  "Stop nak when it takes longer than `nnnostr-sign-timeout'."
+  (skip-unless (executable-find "nak"))
+  (nnnostr-tests--with-secret nnnostr-tests--secret
+    (let ((nnnostr-sign-timeout 1)
+          (npub nnnostr-tests--npub)
+          (start (float-time)))
+      (cl-letf (((symbol-function 'nnnostr-data-decode) (lambda (_) "79be")))
+        (nnnostr-tests--with-fake-nak "sleep 10"
+          (should (string-search "more than 1 seconds"
+                                 (error-message-string
+                                  (should-error (nnnostr-data-publish (nnnostr-data-note "x") npub
+                                                                      '("ws://r")))))))
+        (should (< (- (float-time) start) 5))))))
+
+(ert-deftest nnnostr-data-publish-checks-the-signer ()
+  "Fail when the event comes back signed by another key."
+  (nnnostr-tests--with-secret nnnostr-tests--secret
+    (cl-letf (((symbol-function 'nnnostr-data-decode) (lambda (_) "79be")))
+      (nnnostr-tests--with-fake-nak "cat >/dev/null; echo '{\"kind\":1,\"pubkey\":\"other\"}'"
+        (should (string-search "did not sign"
+                               (error-message-string
+                                (should-error (nnnostr-data-publish (nnnostr-data-note "x")
+                                                                    "npub1x" '("ws://r"))))))))))
+
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."
   (skip-unless (and (equal (getenv "NNNOSTR_TEST_LIVE") "1")
