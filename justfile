@@ -55,3 +55,7 @@ check: && test
 
 test:
     emacs -Q --batch -L . -l nnnostr-tests.el -f ert-run-tests-batch-and-exit
+
+# Also run the read-only live tests against public relays.
+test-live:
+    NNNOSTR_TEST_LIVE=1 just test

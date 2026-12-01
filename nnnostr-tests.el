@@ -4,7 +4,10 @@
 
 ;; Run with `just test'.  Tests that need a relay start their own
 ;; `nak serve' on port 10548 with test/events.jsonl, and skip when nak
-;; is missing.  They never touch a public relay.
+;; is missing.
+;;
+;; Live tests read from public relays and never post.  They run only
+;; with NNNOSTR_TEST_LIVE=1, for example with `just test-live'.
 ;;
 ;; test/events.jsonl holds two notes signed with the public test key 01:
 ;;   NOSTR_SECRET_KEY=01 nak event --ts 1700000000 -c 'fixture one' </dev/null
@@ -83,6 +86,27 @@ Return the process once the relay listens."
                                               (list nnnostr-tests--relay))
                             :type 'user-error)))
     (should (string-search "nnnostr needs it" (error-message-string err)))))
+
+(defconst nnnostr-tests--live-relays '("wss://relay.damus.io" "wss://nos.lol")
+  "Public relays for live tests, the ones nak itself falls back to.")
+
+(defconst nnnostr-tests--live-pubkey
+  "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
+  "A public key with many notes, the example key in NIP-19 and nak help.")
+
+(ert-deftest nnnostr-data-req-live ()
+  "Read a few real notes from public relays, without posting."
+  (skip-unless (and (equal (getenv "NNNOSTR_TEST_LIVE") "1")
+                    (executable-find "nak")))
+  (let ((events (nnnostr-data-req `((kinds . [1])
+                                    (authors . [,nnnostr-tests--live-pubkey])
+                                    (limit . 3))
+                                  nnnostr-tests--live-relays)))
+    (should events)
+    (dolist (event events)
+      (should (nnnostr-data--event-id-p (alist-get 'id event)))
+      (should (equal (alist-get 'kind event) 1))
+      (should (equal (alist-get 'pubkey event) nnnostr-tests--live-pubkey)))))
 
 (defconst nnnostr-tests--root (make-string 64 ?a)
   "A valid event id used as a thread root.")
