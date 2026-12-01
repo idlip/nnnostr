@@ -37,6 +37,8 @@
 (require 'nnoo)
 (require 'nnheader)
 (require 'message)
+(require 'gnus-art)
+(require 'browse-url)
 (require 'nnnostr-data)
 
 (nnoo-declare nnnostr)
@@ -314,6 +316,23 @@ ARTICLE is an article number or a Message-ID.  Return (GROUP . NUMBER)."
 (deffoo nnnostr-close-group (_group &optional _server)
   "Close the group.  nnnostr keeps no state for an open group."
   t)
+
+(defconst nnnostr-link-regexp
+  (rx "nostr:" (or "npub" "nprofile" "note" "nevent" "naddr") "1"
+      (+ (in "02-9ac-hj-np-z")))
+  "Regexp for a `nostr:' link with a NIP-19 code, as NIP-21 defines it.
+The last part is the bech32 alphabet.  nsec never matches.")
+
+(defun nnnostr-browse-url (url &rest _arguments)
+  "Open the `nostr:' URL in a web page from `nnnostr-web-urls'."
+  (browse-url (nnnostr-data-web-url url)))
+
+;; browse-url.el asks packages to add their handlers here.
+(add-to-list 'browse-url-default-handlers (cons "\\`nostr:" #'nnnostr-browse-url))
+
+(add-to-list 'gnus-button-alist
+             (list nnnostr-link-regexp 0 '(>= gnus-button-browse-level 0) #'browse-url 0)
+             t)
 
 (provide 'nnnostr)
 

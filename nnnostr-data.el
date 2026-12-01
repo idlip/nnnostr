@@ -29,6 +29,8 @@
 
 ;;; Code:
 
+(require 'subr-x)
+
 (defgroup nnnostr nil
   "Read and write Nostr in Emacs."
   :group 'comm
@@ -39,6 +41,16 @@
 nnnostr needs nak to talk to relays and to sign events.
 See https://github.com/fiatjaf/nak."
   :type 'string
+  :package-version '(nnnostr . "0.1"))
+
+(defcustom nnnostr-web-urls '((t . "https://njump.me/%s"))
+  "Web pages that open `nostr:' links, by event kind.
+Each element is (KIND . TEMPLATE).  KIND is an event kind number, or t
+for every other link.  In TEMPLATE, %s is the NIP-19 code of the link.
+Only naddr codes, and some nevent codes, carry a kind.
+See NIP-21: https://github.com/nostr-protocol/nips/blob/master/21.md"
+  :type '(alist :key-type (choice (integer :tag "Kind") (const :tag "Any other" t))
+                :value-type (string :tag "URL template"))
   :package-version '(nnnostr . "0.1"))
 
 (defun nnnostr-data--program ()
@@ -100,6 +112,24 @@ See NIP-01: https://github.com/nostr-protocol/nips/blob/master/01.md"
 For an npub, this is the public key in hex.
 See NIP-19: https://github.com/nostr-protocol/nips/blob/master/19.md"
   (string-trim (nnnostr-data--run-nak "" "decode" code)))
+
+(defun nnnostr-data--code-kind (code)
+  "Return the event kind that the NIP-19 CODE holds, or nil.
+nak decode prints a JSON object for codes with extra data, and plain
+hex for npub and note."
+  (let ((decoded (nnnostr-data-decode code)))
+    (when (string-prefix-p "{" decoded)
+      (alist-get 'kind (json-parse-string decoded :object-type 'alist)))))
+
+(defun nnnostr-data-web-url (link)
+  "Return the web page for the `nostr:' LINK, from `nnnostr-web-urls'.
+Refuse nsec links: NIP-21 forbids them, and they hold a secret key."
+  (let ((code (string-remove-prefix "nostr:" link)))
+    (when (string-prefix-p "nsec" code)
+      (user-error "Refusing to open a link that holds a secret key (nsec)"))
+    (let ((template (or (alist-get (nnnostr-data--code-kind code) nnnostr-web-urls)
+                        (alist-get t nnnostr-web-urls))))
+      (format template code))))
 
 (defun nnnostr-data-event-json (event)
   "Return EVENT as a one-line JSON string.

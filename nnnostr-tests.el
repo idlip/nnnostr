@@ -380,6 +380,39 @@ variables globally, so give BODY its own copy of both."
   (should (equal (gnus-group-prefixed-name "npub1x" '(nnnostr ""))
                  "nnnostr:npub1x")))
 
+(defconst nnnostr-tests--naddr
+  "naddr1qqyxywr9xfnrjdfeqyghwumn8ghj7enfv96x5ctx9e3k7mgzyqalp33lewf5vdq847t6te0wvnags0gs0mu72kz8938tn24wlfze6qcyqqq823c7hkr3c"
+  "A kind 30023 article address by fiatjaf.")
+
+(ert-deftest nnnostr-data-web-url-uses-the-default ()
+  "Open links without a kind entry on the default page."
+  (skip-unless (executable-find "nak"))
+  (should (equal (nnnostr-data-web-url (concat "nostr:" nnnostr-tests--npub))
+                 (concat "https://njump.me/" nnnostr-tests--npub))))
+
+(ert-deftest nnnostr-data-web-url-uses-the-kind ()
+  "Open an naddr on the page for its kind."
+  (skip-unless (executable-find "nak"))
+  (let ((nnnostr-web-urls '((30023 . "https://example.org/a/%s")
+                            (t . "https://njump.me/%s"))))
+    (should (equal (nnnostr-data-web-url (concat "nostr:" nnnostr-tests--naddr))
+                   (concat "https://example.org/a/" nnnostr-tests--naddr)))))
+
+(ert-deftest nnnostr-data-web-url-refuses-nsec ()
+  "Never decode or open a link that holds a secret key."
+  (cl-letf (((symbol-function 'nnnostr-data-decode)
+             (lambda (_) (error "Must not decode an nsec"))))
+    (should-error (nnnostr-data-web-url "nostr:nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5")
+                  :type 'user-error)))
+
+(ert-deftest nnnostr-links-open-through-browse-url ()
+  "Send nostr: links to nnnostr, and make them buttons in articles."
+  (should (eq (browse-url-select-handler (concat "nostr:" nnnostr-tests--naddr))
+              #'nnnostr-browse-url))
+  (should (assoc nnnostr-link-regexp gnus-button-alist))
+  (should (string-match-p nnnostr-link-regexp (concat "see nostr:" nnnostr-tests--naddr " here")))
+  (should-not (string-match-p nnnostr-link-regexp "nostr:nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5")))
+
 (ert-deftest nnnostr-backend-live ()
   "Read a real group from the default relays, without posting."
   (skip-unless (and (equal (getenv "NNNOSTR_TEST_LIVE") "1")
